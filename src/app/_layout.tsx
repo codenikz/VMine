@@ -1,18 +1,22 @@
 import { Stack } from "expo-router";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import "../../global.css";
-
+import { ResponsiveContainer } from "../components/ResponsiveContainer";
 
 export default function RootLayout() {
   return (
-    <Stack
-      screenOptions={{
-        headerShown: false,
-        animation: "slide_from_right", // Nagbibigay ng smooth slide animation
-      }}
-    >
-      <Stack.Screen name="Home" />
-      <Stack.Screen name="Profile" />
-    </Stack>
+    <SafeAreaProvider>
+      <ResponsiveContainer>
+        <Stack
+          screenOptions={{
+            headerShown: false,
+            animation: "slide_from_right",
+          }}
+        >
+          <Stack.Screen name="Home" />
+          <Stack.Screen name="Profile" />
+        </Stack>
+      </ResponsiveContainer>
+    </SafeAreaProvider>
   );
 }
