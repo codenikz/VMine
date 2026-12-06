@@ -3,9 +3,9 @@
     "name": "vmile",
     "slug": "vmile",
     "version": "1.0.0",
+    "scheme": "vmile",
     "orientation": "portrait",
     "icon": "./assets/images/icon.png",
-    "scheme": "vmile",
     "userInterfaceStyle": "automatic",
     "ios": {
       "icon": "./assets/expo.icon"
@@ -21,6 +21,7 @@
     },
     "web": {
       "output": "static",
+      "bundler": "metro",
       "favicon": "./assets/images/favicon.png"
     },
     "plugins": [
@@ -32,7 +33,11 @@
           "image": "./assets/images/splash-icon.png",
           "imageWidth": 76
         }
-      ]
+      ],
+      "expo-video",
+      "expo-image",
+      "expo-audio",
+      "expo-asset"
     ],
     "experiments": {
       "typedRoutes": true,
