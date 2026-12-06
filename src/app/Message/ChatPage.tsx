@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import {
   View,
   Text,
@@ -28,7 +28,7 @@ import { router, useLocalSearchParams } from "expo-router";
 import * as ImagePicker from "expo-image-picker";
 import * as Clipboard from "expo-clipboard";
 import * as Location from "expo-location";
-import MapView, { Marker } from "react-native-maps";
+import MapView, { Marker } from "../../components/NativeMap";
 import {
   useAudioRecorder,
   useAudioRecorderState,
@@ -230,7 +230,15 @@ const FriendAvatar = ({ size, uri, failed, onError }: FriendAvatarProps) =>
     </View>
   );
 
-export default function ChatPage() {
+const emptySubscribe = () => () => {};
+const useIsClient = () =>
+  useSyncExternalStore(
+    emptySubscribe,
+    () => true,
+    () => false
+  );
+
+function ChatPageContent() {
   const params = useLocalSearchParams<{
     uid: string;
     name: string;
@@ -2610,4 +2618,25 @@ export default function ChatPage() {
       </Modal>
     </ImageBackground>
   );
+}
+
+export default function ChatPage() {
+  const isClient = useIsClient();
+
+  if (Platform.OS === "web" && !isClient) {
+    return (
+      <SafeAreaView
+        style={{
+          flex: 1,
+          backgroundColor: "#111827",
+          justifyContent: "center",
+          alignItems: "center",
+        }}
+      >
+        <ActivityIndicator size="large" color="#ffffff" />
+      </SafeAreaView>
+    );
+  }
+
+  return <ChatPageContent />;
 }

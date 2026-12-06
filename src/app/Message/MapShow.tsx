@@ -5,7 +5,11 @@ import {
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
-import MapView, { Marker, PROVIDER_GOOGLE } from "react-native-maps";
+import MapView, {
+  Marker,
+  PROVIDER_GOOGLE,
+  type NativeMapRef,
+} from "../../components/NativeMap";
 import * as Location from "expo-location";
 import { router } from "expo-router";
 import { auth, database } from "../../firebase/firebase";
@@ -78,7 +82,7 @@ const AvatarPin = ({ uri, border = "#ef4444" }: { uri?: string; border?: string 
 // ══════════════════════════════════════════════════════════════════════════════
 export default function MapShow() {
   const currentUser = auth.currentUser;
-  const mapRef = useRef<MapView>(null);
+  const mapRef = useRef<NativeMapRef>(null);
   const watchRef = useRef<Location.LocationSubscription | null>(null);
 
   const [loading, setLoading] = useState(true);
