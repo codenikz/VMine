@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from "react";
-import { View, Text, TouchableOpacity, Image, Modal, BackHandler, ActivityIndicator } from "react-native";
+import { View, Text, TouchableOpacity, Image, Modal, BackHandler, ActivityIndicator, Platform } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { router } from "expo-router";
 import { onAuthStateChanged } from "firebase/auth";
@@ -39,6 +39,18 @@ const Index = () => {
     return () => backHandler.remove();
   }, []);
 
+  // Quit: sa mobile gumagana ang exitApp; sa web sinusubukang isara ang tab/window
+  const handleQuit = () => {
+    if (Platform.OS === "web") {
+      setExitModalVisible(false);
+      if (typeof window !== "undefined") {
+        window.close();
+      }
+      return;
+    }
+    BackHandler.exitApp();
+  };
+
   if (initializing) {
     return (
       <View className="flex-1 justify-center items-center bg-neutral-100">
@@ -48,46 +60,49 @@ const Index = () => {
   }
 
   return (
-    <View className="flex-1 bg-neutral-100">
+    <View className="flex-1 bg-neutral-100 items-center overflow-hidden">
       {/* Decorative background circles */}
       <View className="absolute -top-10 -right-16 w-64 h-64 rounded-full bg-neutral-200" />
       <View className="absolute top-24 -left-12 w-40 h-40 rounded-full bg-neutral-300/40" />
 
-      <View className="flex-1 px-8 pt-28 items-center">
-        {/* Icon */}
-        <View className="w-28 h-28 rounded-2xl items-center justify-center shadow-lg shadow-violet-300 overflow-hidden">
+      {/* Responsive container: full width sa phone, naka-center at may max width sa web */}
+      <View className="flex-1 w-full max-w-md self-center">
+        <View className="flex-1 px-8 pt-28 items-center">
+          {/* Icon */}
+          <View className="w-28 h-28 rounded-2xl items-center justify-center shadow-lg shadow-violet-300 overflow-hidden">
+            <Image
+              source={require("../../assets/IMG/boxlogo.jpg")}
+              className="w-full h-full"
+              resizeMode="cover"
+            />
+          </View>
+
+          {/* Heading (logo name image) */}
           <Image
-            source={require("../../assets/IMG/boxlogo.jpg")}
-            className="w-full h-full"
-            resizeMode="cover"
+            source={require("../../assets/IMG/logoname.png")}
+            className="w-64 h-20 mt-5"
+            resizeMode="contain"
           />
+
+          {/* Subtitle */}
+          <Text className="text-base text-gray-500 text-center mt-4 leading-5">
+            Share your moments,{"\n"}connect with your people.
+          </Text>
         </View>
 
-        {/* Heading (logo name image) */}
-        <Image
-          source={require("../../assets/IMG/logoname.png")}
-          className="w-64 h-20 mt-5"
-          resizeMode="contain"
-        />
+        {/* Bottom buttons */}
+        <View className="px-8 pb-12">
+          <TouchableOpacity
+            onPress={() => router.push("./Login")}
+            activeOpacity={0.85}
+            className="bg-red-600 rounded-full h-16 items-center justify-center mb-6 shadow-lg shadow-red-300"
+          >
+            <Text className="text-white text-lg font-semibold">Sign in</Text>
+          </TouchableOpacity>
 
-        {/* Subtitle */}
-        <Text className="text-base text-gray-500 text-center mt-4 leading-5">
-          Share your moments,{"\n"}connect with your people.
-        </Text>
-      </View>
-
-      {/* Bottom buttons */}
-      <View className="px-8 pb-12">
-        <TouchableOpacity
-          onPress={() => router.push("./Login")}
-          activeOpacity={0.85}
-          className="bg-red-600 rounded-full h-16 items-center justify-center mb-6 shadow-lg shadow-red-300"
-        >
-          <Text className="text-white text-lg font-semibold">Sign in</Text>
-        </TouchableOpacity>
-
-        <View className="flex-row justify-center">
-          <Text className="text-gray-500">Created By Nicko Lander Milan </Text>
+          <View className="flex-row justify-center">
+            <Text className="text-gray-500">Created By Nicko Lander Milan </Text>
+          </View>
         </View>
       </View>
 
@@ -99,7 +114,7 @@ const Index = () => {
         onRequestClose={() => setExitModalVisible(false)}
       >
         <View className="flex-1 bg-black/50 justify-center items-center px-6">
-          <View className="bg-white w-full rounded-3xl p-6 items-center shadow-xl">
+          <View className="bg-white w-full max-w-sm rounded-3xl p-6 items-center shadow-xl">
             <View className="w-14 h-14 rounded-full bg-red-100 items-center justify-center mb-4">
               <Ionicons name="power" size={28} color="#dc2626" />
             </View>
@@ -117,7 +132,7 @@ const Index = () => {
                 <Text className="text-gray-700 font-semibold text-base">Cancel</Text>
               </TouchableOpacity>
               <TouchableOpacity
-                onPress={() => BackHandler.exitApp()}
+                onPress={handleQuit}
                 className="flex-1 bg-red-600 h-12 rounded-xl items-center justify-center ml-2"
               >
                 <Text className="text-white font-semibold text-base">Quit</Text>
