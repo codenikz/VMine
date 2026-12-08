@@ -1945,6 +1945,9 @@ function ChatPageContent() {
             style={{
               backgroundColor: GLASS_DARK,
               borderTopWidth: 1,
+              borderTopLeftRadius: 24,
+              borderTopRightRadius: 24,
+              paddingTop: 10,
               borderTopColor: "rgba(255,255,255,0.15)",
               paddingBottom: keyboardVisible ? 8 : Math.max(insets.bottom, 8),
             }}
@@ -2062,6 +2065,7 @@ function ChatPageContent() {
               width: "100%",
               backgroundColor: "#ffffff",
               borderRadius: 28,
+              maxWidth: 400,
               paddingTop: 28,
               paddingBottom: 20,
               paddingHorizontal: 20,
@@ -2620,23 +2624,47 @@ function ChatPageContent() {
   );
 }
 
+// Mobile: full screen. Website: nakagitnang chat panel
+const ResponsiveShell = ({ children }: { children: React.ReactNode }) => {
+  const { width } = useWindowDimensions();
+  const wide = Platform.OS === "web" && width >= 768;
+
+  return (
+    <View style={{ flex: 1, backgroundColor: "#0b0f19", alignItems: "center", paddingVertical: wide ? 20 : 0 }}>
+      <View
+        style={{
+          flex: 1,
+          width: "100%",
+          maxWidth: wide ? 760 : undefined,
+          borderRadius: wide ? 28 : 0,
+          borderWidth: wide ? 1 : 0,
+          borderColor: "rgba(255,255,255,0.14)",
+          overflow: "hidden",
+          shadowColor: "#000",
+          shadowOpacity: wide ? 0.5 : 0,
+          shadowRadius: 30,
+        }}
+      >
+        {children}
+      </View>
+    </View>
+  );
+};
+
 export default function ChatPage() {
   const isClient = useIsClient();
 
   if (Platform.OS === "web" && !isClient) {
     return (
-      <SafeAreaView
-        style={{
-          flex: 1,
-          backgroundColor: "#111827",
-          justifyContent: "center",
-          alignItems: "center",
-        }}
-      >
+      <SafeAreaView style={{ flex: 1, backgroundColor: "#111827", justifyContent: "center", alignItems: "center" }}>
         <ActivityIndicator size="large" color="#ffffff" />
       </SafeAreaView>
     );
   }
 
-  return <ChatPageContent />;
+  return (
+    <ResponsiveShell>
+      <ChatPageContent />
+    </ResponsiveShell>
+  );
 }

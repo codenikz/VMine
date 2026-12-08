@@ -8,6 +8,7 @@ import {
   ActivityIndicator,
   Modal,
   StyleSheet,
+  Platform,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
@@ -24,13 +25,7 @@ const menuItems = [
 ];
 
 // ── Find-Your-Chatmates Icon ─────────────────────────────────────────────────
-const DiamondHeartIcon = ({
-  size = 30,
-  active = false,
-}: {
-  size?: number;
-  active?: boolean;
-}) => {
+const DiamondHeartIcon = ({ size = 30, active = false }: { size?: number; active?: boolean }) => {
   const heartColor  = active ? "#e11d48" : "#9ca3af";
   const dimondColor = active ? "#f9a8d4" : "#d1d5db";
   const badgeSize   = size * 0.42;
@@ -199,9 +194,14 @@ const Profile = () => {
       {/* Header */}
       <View className="bg-white border-b border-gray-200">
         <View className="flex-row items-center justify-between pr-4 py-3">
+          {/* LOGO: mas maliit sa web, dati pa rin sa mobile */}
           <Image
             source={require("../../assets/IMG/logoname.png")}
-            className="w-60 h-16 -ml-4"
+            style={
+              Platform.OS === "web"
+                ? { width: 150, height: 40, marginLeft: 0 }
+                : { width: 240, height: 64, marginLeft: -16 }
+            }
             resizeMode="contain"
           />
 
@@ -210,11 +210,7 @@ const Profile = () => {
               <Ionicons name="search-outline" size={24} color="#374151" />
             </TouchableOpacity>
             <TouchableOpacity className="w-12 h-12 rounded-2xl bg-gray-100 items-center justify-center">
-              <Ionicons
-                name="chatbubble-ellipses-outline"
-                size={24}
-                color="#374151"
-              />
+              <Ionicons name="chatbubble-ellipses-outline" size={24} color="#374151" />
             </TouchableOpacity>
           </View>
         </View>
@@ -278,18 +274,9 @@ const Profile = () => {
           >
             <View className="w-9 h-9 rounded-2xl bg-gray-200 overflow-hidden border border-gray-300">
               {userData?.profileImage ? (
-                <Image
-                  source={{ uri: userData.profileImage }}
-                  className="w-full h-full"
-                  resizeMode="cover"
-                />
+                <Image source={{ uri: userData.profileImage }} className="w-full h-full" resizeMode="cover" />
               ) : (
-                <Ionicons
-                  name="person"
-                  size={20}
-                  color="#9ca3af"
-                  style={{ alignSelf: "center", marginTop: 6 }}
-                />
+                <Ionicons name="person" size={20} color="#9ca3af" style={{ alignSelf: "center", marginTop: 6 }} />
               )}
             </View>
           </TouchableOpacity>
@@ -305,11 +292,7 @@ const Profile = () => {
           <View className="flex-row items-center flex-1 mr-2">
             <View className="w-12 h-12 rounded-full bg-gray-200 overflow-hidden border border-gray-300">
               {userData?.profileImage ? (
-                <Image
-                  source={{ uri: userData.profileImage }}
-                  className="w-full h-full"
-                  resizeMode="cover"
-                />
+                <Image source={{ uri: userData.profileImage }} className="w-full h-full" resizeMode="cover" />
               ) : (
                 <Ionicons name="person" size={24} color="#9ca3af" style={{ alignSelf: "center", marginTop: 10 }} />
               )}
@@ -323,9 +306,7 @@ const Profile = () => {
 
         {/* Your Shortcuts (Dynamic from Firebase Users) */}
         <View className="mb-5">
-          <Text className="text-sm font-bold text-gray-700 mb-3 ml-1">
-            Your shortcuts
-          </Text>
+          <Text className="text-sm font-bold text-gray-700 mb-3 ml-1">Your shortcuts</Text>
           <ScrollView horizontal showsHorizontalScrollIndicator={false} className="flex-row">
             {friends.length > 0 ? (
               friends.map((item) => (
@@ -361,9 +342,7 @@ const Profile = () => {
               <View className="w-10 h-10 rounded-2xl bg-gray-100 items-center justify-center mr-3">
                 <Ionicons name={item.icon as any} size={20} color="#dc2626" />
               </View>
-              <Text className="flex-1 text-gray-800 font-medium">
-                {item.label}
-              </Text>
+              <Text className="flex-1 text-gray-800 font-medium">{item.label}</Text>
               <Ionicons name="chevron-forward" size={18} color="#9ca3af" />
             </TouchableOpacity>
           ))}
@@ -391,9 +370,7 @@ const Profile = () => {
             <View className="w-14 h-14 rounded-full bg-red-100 items-center justify-center mb-4">
               <Ionicons name="log-out" size={28} color="#dc2626" />
             </View>
-            <Text className="text-xl font-bold text-gray-900 mb-2">
-              Log Out
-            </Text>
+            <Text className="text-xl font-bold text-gray-900 mb-2">Log Out</Text>
             <Text className="text-gray-600 text-center mb-6">
               Are you sure you want to log out of your account?
             </Text>
@@ -430,10 +407,7 @@ const Profile = () => {
               </View>
             ) : selectedFriend ? (
               <>
-                <TouchableOpacity
-                  style={styles.modalCloseBtn}
-                  onPress={() => setProfileModalVisible(false)}
-                >
+                <TouchableOpacity style={styles.modalCloseBtn} onPress={() => setProfileModalVisible(false)}>
                   <Ionicons name="close" size={24} color="#6b7280" />
                 </TouchableOpacity>
 
@@ -512,121 +486,34 @@ const Profile = () => {
 
 // ─── FRIEND PROFILE MODAL STYLES (copied from Friends.tsx for the same look) ─
 const styles = StyleSheet.create({
-  modalOverlay: {
-    flex: 1,
-    backgroundColor: "rgba(0,0,0,0.4)",
-    justifyContent: "center",
-    alignItems: "center",
-    padding: 24,
-  },
+  modalOverlay: { flex: 1, backgroundColor: "rgba(0,0,0,0.4)", justifyContent: "center", alignItems: "center", padding: 24 },
   modalContent: {
-    width: "100%",
-    backgroundColor: "#fff",
-    borderRadius: 30,
-    overflow: "hidden",
-    shadowColor: "#000",
-    shadowOffset: { width: 0, height: 10 },
-    shadowOpacity: 0.15,
-    shadowRadius: 20,
-    elevation: 10,
+    width: "100%", backgroundColor: "#fff", borderRadius: 30, overflow: "hidden",
+    shadowColor: "#000", shadowOffset: { width: 0, height: 10 }, shadowOpacity: 0.15, shadowRadius: 20, elevation: 10,
   },
   modalCloseBtn: {
-    position: "absolute",
-    top: 16,
-    right: 16,
-    zIndex: 10,
-    width: 36,
-    height: 36,
-    borderRadius: 18,
-    backgroundColor: "rgba(255,255,255,0.8)",
-    alignItems: "center",
-    justifyContent: "center",
+    position: "absolute", top: 16, right: 16, zIndex: 10, width: 36, height: 36, borderRadius: 18,
+    backgroundColor: "rgba(255,255,255,0.8)", alignItems: "center", justifyContent: "center",
   },
-  modalCover: {
-    width: "100%",
-    height: 120,
-    backgroundColor: "#f3f4f6",
-  },
-  modalAvatarContainer: {
-    position: "absolute",
-    top: 80,
-    left: 24,
-  },
-  modalAvatar: {
-    width: 80,
-    height: 80,
-    borderRadius: 40,
-    borderWidth: 4,
-    borderColor: "#fff",
-    backgroundColor: "#e5e7eb",
-  },
+  modalCover: { width: "100%", height: 120, backgroundColor: "#f3f4f6" },
+  modalAvatarContainer: { position: "absolute", top: 80, left: 24 },
+  modalAvatar: { width: 80, height: 80, borderRadius: 40, borderWidth: 4, borderColor: "#fff", backgroundColor: "#e5e7eb" },
   onlineDot: {
-    position: "absolute",
-    bottom: 4,
-    right: 4,
-    width: 18,
-    height: 18,
-    borderRadius: 9,
-    backgroundColor: "#22c55e",
-    borderWidth: 3,
-    borderColor: "#fff",
+    position: "absolute", bottom: 4, right: 4, width: 18, height: 18, borderRadius: 9,
+    backgroundColor: "#22c55e", borderWidth: 3, borderColor: "#fff",
   },
-  modalInfoContainer: {
-    paddingTop: 48,
-    paddingHorizontal: 24,
-    paddingBottom: 24,
-  },
-  modalName: {
-    fontSize: 22,
-    fontWeight: "bold",
-    color: "#111827",
-  },
-  modalBio: {
-    fontSize: 14,
-    color: "#6b7280",
-    marginTop: 4,
-    lineHeight: 20,
-  },
-  modalStats: {
-    flexDirection: "row",
-    justifyContent: "space-between",
-    marginTop: 24,
-    marginBottom: 24,
-  },
-  statBox: {
-    alignItems: "center",
-    flex: 1,
-  },
-  statCount: {
-    fontSize: 16,
-    fontWeight: "bold",
-    color: "#111827",
-    marginTop: 6,
-  },
-  statLabel: {
-    fontSize: 12,
-    color: "#6b7280",
-    marginTop: 2,
-    fontWeight: "500",
-  },
+  modalInfoContainer: { paddingTop: 48, paddingHorizontal: 24, paddingBottom: 24 },
+  modalName: { fontSize: 22, fontWeight: "bold", color: "#111827" },
+  modalBio: { fontSize: 14, color: "#6b7280", marginTop: 4, lineHeight: 20 },
+  modalStats: { flexDirection: "row", justifyContent: "space-between", marginTop: 24, marginBottom: 24 },
+  statBox: { alignItems: "center", flex: 1 },
+  statCount: { fontSize: 16, fontWeight: "bold", color: "#111827", marginTop: 6 },
+  statLabel: { fontSize: 12, color: "#6b7280", marginTop: 2, fontWeight: "500" },
   messageBtn: {
-    backgroundColor: "#fff",
-    borderWidth: 1,
-    borderColor: "#e5e7eb",
-    paddingVertical: 14,
-    borderRadius: 16,
-    alignItems: "center",
-    shadowColor: "#000",
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.05,
-    shadowRadius: 4,
-    elevation: 2,
+    backgroundColor: "#fff", borderWidth: 1, borderColor: "#e5e7eb", paddingVertical: 14, borderRadius: 16, alignItems: "center",
+    shadowColor: "#000", shadowOffset: { width: 0, height: 2 }, shadowOpacity: 0.05, shadowRadius: 4, elevation: 2,
   },
-  messageBtnText: {
-    fontSize: 16,
-    fontWeight: "700",
-    color: "#111827",
-  },
+  messageBtnText: { fontSize: 16, fontWeight: "700", color: "#111827" },
 });
 
-export default Profile; 
+export default Profile;

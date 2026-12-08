@@ -10,6 +10,7 @@ import {
   Image,
   ActivityIndicator,
   Alert,
+  useWindowDimensions,
 } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { router } from "expo-router";
@@ -23,17 +24,32 @@ import {
 } from "firebase/storage";
 import { auth, database, storage } from "../firebase/firebase";
 
-const Register = () => {
-  const [firstName, setFirstName] = useState("");
-  const [middleName, setMiddleName] = useState("");
-  const [lastName, setLastName] = useState("");
-  const [email, setEmail] = useState("");
-  const [password, setPassword] = useState("");
-  const [confirmPassword, setConfirmPassword] = useState("");
+const clamp = (value: number, min: number, max: number): number =>
+  Math.min(Math.max(value, min), max);
+
+const Register: React.FC = () => {
+  const [firstName, setFirstName] = useState<string>("");
+  const [middleName, setMiddleName] = useState<string>("");
+  const [lastName, setLastName] = useState<string>("");
+  const [email, setEmail] = useState<string>("");
+  const [password, setPassword] = useState<string>("");
+  const [confirmPassword, setConfirmPassword] = useState<string>("");
   const [profileImage, setProfileImage] = useState<string | null>(null);
-  const [showPassword, setShowPassword] = useState(false);
-  const [showConfirmPassword, setShowConfirmPassword] = useState(false);
-  const [loading, setLoading] = useState(false);
+  const [showPassword, setShowPassword] = useState<boolean>(false);
+  const [showConfirmPassword, setShowConfirmPassword] = useState<boolean>(false);
+  const [loading, setLoading] = useState<boolean>(false);
+
+  const { width, height } = useWindowDimensions();
+
+  // Responsive sizes: lumalaki sa malaking screen pero may limit
+  const shortSide: number = Math.min(width, height);
+  const isLarge: boolean = width >= 768;
+  const logoWidth: number = clamp(shortSide * 0.6, 200, 320);
+  const logoHeight: number = logoWidth * (64 / 224); // same ratio as original w-56 h-16
+  const avatarSize: number = clamp(shortSide * 0.28, 96, 140);
+  const inputHeight: number = isLarge ? 60 : 56;
+  const headerMarginBottom: number = clamp(height * 0.03, 20, 32);
+  const backTopMargin: number = isLarge ? 32 : 64;
 
   const pickImage = async () => {
     const permissionResult =
@@ -45,7 +61,7 @@ const Register = () => {
     }
 
     const result = await ImagePicker.launchImageLibraryAsync({
-      mediaTypes: ['images'], // Naayos na para maiwasan ang deprecated warning
+      mediaTypes: ["images"], // Naayos na para maiwasan ang deprecated warning
       allowsEditing: true,
       aspect: [1, 1],
       quality: 0.7,
@@ -56,7 +72,7 @@ const Register = () => {
     }
   };
 
-const uploadProfileImage = async (uri: string, uid: string) => {
+  const uploadProfileImage = async (uri: string, uid: string) => {
     // Para maiwasan ang React Native blob warning/error, gagamitin natin ang XMLHttpRequest para makuha ang ArrayBuffer
     const fetchBlob = async (fileUri: string): Promise<Blob> => {
       return new Promise((resolve, reject) => {
@@ -138,199 +154,256 @@ const uploadProfileImage = async (uri: string, uid: string) => {
       behavior={Platform.OS === "ios" ? "padding" : "height"}
       className="flex-1 bg-neutral-100"
     >
-      {/* Back button */}
-      <TouchableOpacity
-        onPress={() => router.back()}
-        className="mt-16 ml-6 w-10 h-10 rounded-full bg-white items-center justify-center shadow-sm"
+      {/* Centered content container (max width para sa website) */}
+      <View
+        className="flex-1 w-full self-center"
+        style={{ maxWidth: isLarge ? 520 : 480 }}
       >
-        <Ionicons name="chevron-back" size={22} color="#111827" />
-      </TouchableOpacity>
+        {/* Back button */}
+        <TouchableOpacity
+          onPress={() => router.back()}
+          className="ml-6 w-10 h-10 rounded-full bg-white items-center justify-center shadow-sm"
+          style={{ marginTop: backTopMargin }}
+        >
+          <Ionicons name="chevron-back" size={22} color="#111827" />
+        </TouchableOpacity>
 
-      <ScrollView
-        contentContainerStyle={{ flexGrow: 1 }}
-        keyboardShouldPersistTaps="handled"
-      >
-        <View className="flex-1 px-8 pt-4 pb-10">
-          {/* Header */}
-          <View className="items-center mb-8">
-            <Image
-              source={require("../../assets/IMG/logoname.png")}
-              className="w-56 h-16 mb-4"
-              resizeMode="contain"
-            />
-            <Text className="text-3xl font-bold text-gray-900">Create Account</Text>
-            <Text className="text-base text-gray-500 mt-2 text-center">
-              Sumali sa community at simulan mo na.
-            </Text>
-          </View>
-
-          {/* Profile picture picker */}
-          <View className="items-center mb-8">
-            <TouchableOpacity onPress={pickImage} activeOpacity={0.8}>
-              <View className="w-28 h-28 rounded-full bg-white border border-gray-200 items-center justify-center overflow-hidden">
-                {profileImage ? (
-                  <Image
-                    source={{ uri: profileImage }}
-                    className="w-full h-full"
-                    resizeMode="cover"
-                  />
-                ) : (
-                  <Ionicons name="person-outline" size={48} color="#9ca3af" />
-                )}
-              </View>
-              <View className="absolute bottom-0 right-0 w-9 h-9 bg-red-600 rounded-full items-center justify-center border-2 border-neutral-100">
-                <Ionicons name="camera" size={16} color="white" />
-              </View>
-            </TouchableOpacity>
-          </View>
-
-          {/* First Name */}
-          <View className="mb-4">
-            <Text className="text-sm font-medium text-gray-700 mb-1.5 ml-1">
-              First Name
-            </Text>
-            <View className="flex-row items-center bg-white rounded-xl px-4 h-14 border border-gray-200">
-              <Ionicons name="person-outline" size={20} color="#6b7280" />
-              <TextInput
-                placeholder="Juan"
-                placeholderTextColor="#9ca3af"
-                value={firstName}
-                onChangeText={setFirstName}
-                className="flex-1 ml-3 text-base text-gray-900"
+        <ScrollView
+          contentContainerStyle={{ flexGrow: 1 }}
+          keyboardShouldPersistTaps="handled"
+        >
+          <View className="flex-1 px-8 pt-4 pb-10">
+            {/* Header */}
+            <View
+              className="items-center"
+              style={{ marginBottom: headerMarginBottom }}
+            >
+              <Image
+                source={require("../../assets/IMG/logoname.png")}
+                style={{
+                  width: logoWidth,
+                  height: logoHeight,
+                  marginBottom: 16,
+                }}
+                resizeMode="contain"
               />
-            </View>
-          </View>
-
-          {/* Middle Name */}
-          <View className="mb-4">
-            <Text className="text-sm font-medium text-gray-700 mb-1.5 ml-1">
-              Middle Name <Text className="text-gray-400">(Optional)</Text>
-            </Text>
-            <View className="flex-row items-center bg-white rounded-xl px-4 h-14 border border-gray-200">
-              <Ionicons name="person-outline" size={20} color="#6b7280" />
-              <TextInput
-                placeholder="Santos"
-                placeholderTextColor="#9ca3af"
-                value={middleName}
-                onChangeText={setMiddleName}
-                className="flex-1 ml-3 text-base text-gray-900"
-              />
-            </View>
-          </View>
-
-          {/* Last Name */}
-          <View className="mb-4">
-            <Text className="text-sm font-medium text-gray-700 mb-1.5 ml-1">
-              Last Name
-            </Text>
-            <View className="flex-row items-center bg-white rounded-xl px-4 h-14 border border-gray-200">
-              <Ionicons name="person-outline" size={20} color="#6b7280" />
-              <TextInput
-                placeholder="Dela Cruz"
-                placeholderTextColor="#9ca3af"
-                value={lastName}
-                onChangeText={setLastName}
-                className="flex-1 ml-3 text-base text-gray-900"
-              />
-            </View>
-          </View>
-
-          {/* Email */}
-          <View className="mb-4">
-            <Text className="text-sm font-medium text-gray-700 mb-1.5 ml-1">
-              Email
-            </Text>
-            <View className="flex-row items-center bg-white rounded-xl px-4 h-14 border border-gray-200">
-              <Ionicons name="mail-outline" size={20} color="#6b7280" />
-              <TextInput
-                placeholder="you@example.com"
-                placeholderTextColor="#9ca3af"
-                value={email}
-                onChangeText={setEmail}
-                keyboardType="email-address"
-                autoCapitalize="none"
-                className="flex-1 ml-3 text-base text-gray-900"
-              />
-            </View>
-          </View>
-
-          {/* Password */}
-          <View className="mb-4">
-            <Text className="text-sm font-medium text-gray-700 mb-1.5 ml-1">
-              Password
-            </Text>
-            <View className="flex-row items-center bg-white rounded-xl px-4 h-14 border border-gray-200">
-              <Ionicons name="lock-closed-outline" size={20} color="#6b7280" />
-              <TextInput
-                placeholder="••••••••"
-                placeholderTextColor="#9ca3af"
-                value={password}
-                onChangeText={setPassword}
-                secureTextEntry={!showPassword}
-                className="flex-1 ml-3 text-base text-gray-900"
-              />
-              <TouchableOpacity onPress={() => setShowPassword(!showPassword)}>
-                <Ionicons
-                  name={showPassword ? "eye-off-outline" : "eye-outline"}
-                  size={20}
-                  color="#6b7280"
-                />
-              </TouchableOpacity>
-            </View>
-          </View>
-
-          {/* Confirm Password */}
-          <View className="mb-6">
-            <Text className="text-sm font-medium text-gray-700 mb-1.5 ml-1">
-              Confirm Password
-            </Text>
-            <View className="flex-row items-center bg-white rounded-xl px-4 h-14 border border-gray-200">
-              <Ionicons name="lock-closed-outline" size={20} color="#6b7280" />
-              <TextInput
-                placeholder="••••••••"
-                placeholderTextColor="#9ca3af"
-                value={confirmPassword}
-                onChangeText={setConfirmPassword}
-                secureTextEntry={!showConfirmPassword}
-                className="flex-1 ml-3 text-base text-gray-900"
-              />
-              <TouchableOpacity
-                onPress={() => setShowConfirmPassword(!showConfirmPassword)}
+              <Text
+                className="font-bold text-gray-900"
+                style={{ fontSize: isLarge ? 32 : 30 }}
               >
-                <Ionicons
-                  name={showConfirmPassword ? "eye-off-outline" : "eye-outline"}
-                  size={20}
-                  color="#6b7280"
-                />
-              </TouchableOpacity>
-            </View>
-          </View>
-
-          {/* Register button */}
-          <TouchableOpacity
-            onPress={handleRegister}
-            activeOpacity={0.85}
-            disabled={loading}
-            className="bg-red-600 rounded-full h-14 items-center justify-center shadow-lg shadow-red-300"
-          >
-            {loading ? (
-              <ActivityIndicator color="white" />
-            ) : (
-              <Text className="text-white text-base font-semibold">
                 Create Account
               </Text>
-            )}
-          </TouchableOpacity>
+              <Text
+                className="text-gray-500 mt-2 text-center"
+                style={{
+                  fontSize: isLarge ? 18 : 16,
+                  lineHeight: isLarge ? 26 : 22,
+                }}
+              >
+                Sumali sa community at simulan mo na.
+              </Text>
+            </View>
 
-          {/* Login link */}
-          <View className="flex-row justify-center mt-8">
-            <Text className="text-gray-500">May account ka na? </Text>
-            <TouchableOpacity onPress={() => router.push("./Login")}>
-              <Text className="text-gray-900 font-bold">Log in</Text>
+            {/* Profile picture picker */}
+            <View className="items-center mb-8">
+              <TouchableOpacity onPress={pickImage} activeOpacity={0.8}>
+                <View
+                  className="rounded-full bg-white border border-gray-200 items-center justify-center overflow-hidden"
+                  style={{ width: avatarSize, height: avatarSize }}
+                >
+                  {profileImage ? (
+                    <Image
+                      source={{ uri: profileImage }}
+                      style={{ width: "100%", height: "100%" }}
+                      resizeMode="cover"
+                    />
+                  ) : (
+                    <Ionicons
+                      name="person-outline"
+                      size={Math.round(avatarSize * 0.42)}
+                      color="#9ca3af"
+                    />
+                  )}
+                </View>
+                <View className="absolute bottom-0 right-0 w-9 h-9 bg-red-600 rounded-full items-center justify-center border-2 border-neutral-100">
+                  <Ionicons name="camera" size={16} color="white" />
+                </View>
+              </TouchableOpacity>
+            </View>
+
+            {/* First Name */}
+            <View className="mb-4">
+              <Text className="text-sm font-medium text-gray-700 mb-1.5 ml-1">
+                First Name
+              </Text>
+              <View
+                className="flex-row items-center bg-white rounded-xl px-4 border border-gray-200"
+                style={{ height: inputHeight }}
+              >
+                <Ionicons name="person-outline" size={20} color="#6b7280" />
+                <TextInput
+                  placeholder="Juan"
+                  placeholderTextColor="#9ca3af"
+                  value={firstName}
+                  onChangeText={setFirstName}
+                  className="flex-1 ml-3 text-base text-gray-900"
+                  style={{ height: "100%" }}
+                />
+              </View>
+            </View>
+
+            {/* Middle Name */}
+            <View className="mb-4">
+              <Text className="text-sm font-medium text-gray-700 mb-1.5 ml-1">
+                Middle Name <Text className="text-gray-400">(Optional)</Text>
+              </Text>
+              <View
+                className="flex-row items-center bg-white rounded-xl px-4 border border-gray-200"
+                style={{ height: inputHeight }}
+              >
+                <Ionicons name="person-outline" size={20} color="#6b7280" />
+                <TextInput
+                  placeholder="Santos"
+                  placeholderTextColor="#9ca3af"
+                  value={middleName}
+                  onChangeText={setMiddleName}
+                  className="flex-1 ml-3 text-base text-gray-900"
+                  style={{ height: "100%" }}
+                />
+              </View>
+            </View>
+
+            {/* Last Name */}
+            <View className="mb-4">
+              <Text className="text-sm font-medium text-gray-700 mb-1.5 ml-1">
+                Last Name
+              </Text>
+              <View
+                className="flex-row items-center bg-white rounded-xl px-4 border border-gray-200"
+                style={{ height: inputHeight }}
+              >
+                <Ionicons name="person-outline" size={20} color="#6b7280" />
+                <TextInput
+                  placeholder="Dela Cruz"
+                  placeholderTextColor="#9ca3af"
+                  value={lastName}
+                  onChangeText={setLastName}
+                  className="flex-1 ml-3 text-base text-gray-900"
+                  style={{ height: "100%" }}
+                />
+              </View>
+            </View>
+
+            {/* Email */}
+            <View className="mb-4">
+              <Text className="text-sm font-medium text-gray-700 mb-1.5 ml-1">
+                Email
+              </Text>
+              <View
+                className="flex-row items-center bg-white rounded-xl px-4 border border-gray-200"
+                style={{ height: inputHeight }}
+              >
+                <Ionicons name="mail-outline" size={20} color="#6b7280" />
+                <TextInput
+                  placeholder="you@example.com"
+                  placeholderTextColor="#9ca3af"
+                  value={email}
+                  onChangeText={setEmail}
+                  keyboardType="email-address"
+                  autoCapitalize="none"
+                  className="flex-1 ml-3 text-base text-gray-900"
+                  style={{ height: "100%" }}
+                />
+              </View>
+            </View>
+
+            {/* Password */}
+            <View className="mb-4">
+              <Text className="text-sm font-medium text-gray-700 mb-1.5 ml-1">
+                Password
+              </Text>
+              <View
+                className="flex-row items-center bg-white rounded-xl px-4 border border-gray-200"
+                style={{ height: inputHeight }}
+              >
+                <Ionicons name="lock-closed-outline" size={20} color="#6b7280" />
+                <TextInput
+                  placeholder="••••••••"
+                  placeholderTextColor="#9ca3af"
+                  value={password}
+                  onChangeText={setPassword}
+                  secureTextEntry={!showPassword}
+                  className="flex-1 ml-3 text-base text-gray-900"
+                  style={{ height: "100%" }}
+                />
+                <TouchableOpacity onPress={() => setShowPassword(!showPassword)}>
+                  <Ionicons
+                    name={showPassword ? "eye-off-outline" : "eye-outline"}
+                    size={20}
+                    color="#6b7280"
+                  />
+                </TouchableOpacity>
+              </View>
+            </View>
+
+            {/* Confirm Password */}
+            <View className="mb-6">
+              <Text className="text-sm font-medium text-gray-700 mb-1.5 ml-1">
+                Confirm Password
+              </Text>
+              <View
+                className="flex-row items-center bg-white rounded-xl px-4 border border-gray-200"
+                style={{ height: inputHeight }}
+              >
+                <Ionicons name="lock-closed-outline" size={20} color="#6b7280" />
+                <TextInput
+                  placeholder="••••••••"
+                  placeholderTextColor="#9ca3af"
+                  value={confirmPassword}
+                  onChangeText={setConfirmPassword}
+                  secureTextEntry={!showConfirmPassword}
+                  className="flex-1 ml-3 text-base text-gray-900"
+                  style={{ height: "100%" }}
+                />
+                <TouchableOpacity
+                  onPress={() => setShowConfirmPassword(!showConfirmPassword)}
+                >
+                  <Ionicons
+                    name={showConfirmPassword ? "eye-off-outline" : "eye-outline"}
+                    size={20}
+                    color="#6b7280"
+                  />
+                </TouchableOpacity>
+              </View>
+            </View>
+
+            {/* Register button */}
+            <TouchableOpacity
+              onPress={handleRegister}
+              activeOpacity={0.85}
+              disabled={loading}
+              className="bg-red-600 rounded-full w-full items-center justify-center shadow-lg shadow-red-300"
+              style={{ height: inputHeight }}
+            >
+              {loading ? (
+                <ActivityIndicator color="white" />
+              ) : (
+                <Text className="text-white text-base font-semibold">
+                  Create Account
+                </Text>
+              )}
             </TouchableOpacity>
+
+            {/* Login link */}
+            <View className="flex-row justify-center mt-8">
+              <Text className="text-gray-500">May account ka na? </Text>
+              <TouchableOpacity onPress={() => router.push("./Login")}>
+                <Text className="text-gray-900 font-bold">Log in</Text>
+              </TouchableOpacity>
+            </View>
           </View>
-        </View>
-      </ScrollView>
+        </ScrollView>
+      </View>
     </KeyboardAvoidingView>
   );
 };

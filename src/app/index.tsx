@@ -15,19 +15,27 @@ import { router } from "expo-router";
 import { onAuthStateChanged } from "firebase/auth";
 import { auth } from "../firebase/firebase";
 
-const clamp = (value, min, max) => Math.min(Math.max(value, min), max);
+const clamp = (value: number, min: number, max: number): number =>
+  Math.min(Math.max(value, min), max);
 
-const Index = () => {
-  const [exitModalVisible, setExitModalVisible] = useState(false);
-  const [initializing, setInitializing] = useState(true);
+const Index: React.FC = () => {
+  const [exitModalVisible, setExitModalVisible] = useState<boolean>(false);
+  const [initializing, setInitializing] = useState<boolean>(true);
   const { width, height } = useWindowDimensions();
 
   // Responsive sizes: lumalaki sa malaking screen pero may limit
-  const shortSide = Math.min(width, height);
-  const logoSize = clamp(shortSide * 0.28, 88, 150);
-  const nameWidth = clamp(shortSide * 0.62, 200, 340);
-  const nameHeight = nameWidth * (80 / 256); // same ratio as original w-64 h-20
-  const isLarge = width >= 768;
+  const shortSide: number = Math.min(width, height);
+  const logoSize: number = clamp(shortSide * 0.28, 88, 150);
+  const nameWidth: number = clamp(shortSide * 0.62, 200, 340);
+  const nameHeight: number = nameWidth * (80 / 256); // same ratio as original w-64 h-20
+  const isLarge: boolean = width >= 768;
+
+  const circleOneSize: number = clamp(width * 0.6, 200, 420);
+  const circleOneRight: number = -clamp(width * 0.08, 40, 120);
+  const circleTwoSize: number = clamp(width * 0.4, 140, 280);
+  const circleTwoTop: number = clamp(height * 0.12, 60, 160);
+  const circleTwoLeft: number = -clamp(width * 0.05, 30, 80);
+  const nameMarginTop: number = clamp(height * 0.025, 12, 24);
 
   // Awtomatikong suriin kung may naka-login na sa device na ito
   useEffect(() => {
@@ -45,7 +53,7 @@ const Index = () => {
   useEffect(() => {
     if (Platform.OS !== "android") return;
 
-    const backAction = () => {
+    const backAction = (): boolean => {
       setExitModalVisible(true);
       return true;
     };
@@ -72,19 +80,19 @@ const Index = () => {
       <View
         className="absolute rounded-full bg-neutral-200"
         style={{
-          width: clamp(width * 0.6, 200, 420),
-          height: clamp(width * 0.6, 200, 420),
+          width: circleOneSize,
+          height: circleOneSize,
           top: -40,
-          right: -clamp(width * 0.08, 40, 120),
+          right: circleOneRight,
         }}
       />
       <View
         className="absolute rounded-full bg-neutral-300/40"
         style={{
-          width: clamp(width * 0.4, 140, 280),
-          height: clamp(width * 0.4, 140, 280),
-          top: clamp(height * 0.12, 60, 160),
-          left: -clamp(width * 0.05, 30, 80),
+          width: circleTwoSize,
+          height: circleTwoSize,
+          top: circleTwoTop,
+          left: circleTwoLeft,
         }}
       />
 
@@ -112,7 +120,7 @@ const Index = () => {
             style={{
               width: nameWidth,
               height: nameHeight,
-              marginTop: clamp(height * 0.025, 12, 24),
+              marginTop: nameMarginTop,
             }}
             resizeMode="contain"
           />
@@ -134,7 +142,8 @@ const Index = () => {
           <TouchableOpacity
             onPress={() => router.push("./Login")}
             activeOpacity={0.85}
-            className="bg-red-600 rounded-full h-14 md:h-16 w-full items-center justify-center mb-6 shadow-lg shadow-red-300"
+            className="bg-red-600 rounded-full h-14 w-full items-center justify-center mb-6 shadow-lg shadow-red-300"
+            style={{ height: isLarge ? 64 : 56 }}
           >
             <Text className="text-white text-lg font-semibold">Sign in</Text>
           </TouchableOpacity>
@@ -155,7 +164,10 @@ const Index = () => {
         onRequestClose={() => setExitModalVisible(false)}
       >
         <View className="flex-1 bg-black/50 justify-center items-center px-6">
-          <View className="bg-white w-full max-w-sm rounded-3xl p-6 items-center shadow-xl">
+          <View
+            className="bg-white w-full rounded-3xl p-6 items-center shadow-xl"
+            style={{ maxWidth: 384 }}
+          >
             <View className="w-14 h-14 rounded-full bg-red-100 items-center justify-center mb-4">
               <Ionicons name="power" size={28} color="#dc2626" />
             </View>

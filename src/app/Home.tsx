@@ -4,6 +4,7 @@ import {
   Image,
   TouchableOpacity,
   ActivityIndicator,
+  Platform,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
@@ -95,9 +96,14 @@ const Home = () => {
       <View className="bg-white border-b border-gray-200">
         {/* TOP ROW */}
         <View className="flex-row items-center justify-between pr-4 py-3">
+          {/* LOGO: mas maliit sa web, dati pa rin sa mobile */}
           <Image
             source={require("../../assets/IMG/logoname.png")}
-            className="w-60 h-16 -ml-4"
+            style={
+              Platform.OS === "web"
+                ? { width: 150, height: 40, marginLeft: 0 }
+                : { width: 240, height: 64, marginLeft: -16 }
+            }
             resizeMode="contain"
           />
 
