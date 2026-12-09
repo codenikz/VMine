@@ -138,9 +138,52 @@ const ACCENT = "#dc2626";
 const GLASS_DARK = "rgba(0,0,0,0.45)";
 const OVERLAY = "rgba(0,0,0,0.30)";
 
+// Pinakamalaking lapad ng chat column sa website / malaking screen
+const MAX_COLUMN_W = 760;
+// Pinakamalaking lapad ng bottom sheets / dialogs sa website
+const MAX_SHEET_W = 560;
+// Taas ng lahat ng input controls (para pantay)
+const CONTROL_H = 44;
+
+const IS_WEB = Platform.OS === "web";
+
 // useLocalSearchParams can return string | string[]
 const toStr = (v: string | string[] | undefined) =>
   Array.isArray(v) ? v[0] : v;
+
+// ── Cross-platform alerts ──────────────────────────────────────────────────
+// Alert.alert na may buttons ay HINDI gumagana sa react-native-web, kaya
+// hindi nagpapadala ng request / hindi nagu-unsend sa website. Kaya gumamit
+// tayo ng window.alert / window.confirm sa web.
+const notify = (title: string, message?: string) => {
+  if (IS_WEB) {
+    (globalThis as any).alert?.(message ? `${title}\n\n${message}` : title);
+  } else {
+    Alert.alert(title, message);
+  }
+};
+
+const confirmAction = (
+  title: string,
+  message: string,
+  confirmText: string,
+  onConfirm: () => void,
+  destructive = false
+) => {
+  if (IS_WEB) {
+    const ok = (globalThis as any).confirm?.(`${title}\n\n${message}`);
+    if (ok) onConfirm();
+    return;
+  }
+  Alert.alert(title, message, [
+    { text: "Cancel", style: "cancel" },
+    {
+      text: confirmText,
+      style: destructive ? "destructive" : "default",
+      onPress: onConfirm,
+    },
+  ]);
+};
 
 const formatAudioTime = (seconds: number) => {
   const safe = Math.max(0, Math.floor(seconds));
@@ -239,6 +282,59 @@ const useIsClient = () =>
   );
 
 function ChatPageContent() {
+
+  // ── Friend presence (parang Messenger) ─────────────────────────────────────
+const formatAgo = (lastSeen: number, now: number) => {
+  if (!lastSeen) return "Offline";
+  const mins = Math.floor(Math.max(0, now - lastSeen) / 60000);
+  if (mins < 1) return "Active just now";
+  if (mins < 60) return `Active ${mins}m ago`;
+  const hours = Math.floor(mins / 60);
+  if (hours < 24) return `Active ${hours}h ago`;
+  return `Active ${Math.floor(hours / 24)}d ago`;
+};
+
+const useFriendPresence = (uid?: string) => {
+  const [data, setData] = useState<any>(null);
+  const [offset, setOffset] = useState(0);
+  const [now, setNow] = useState(() => Date.now());
+
+  useEffect(() => {
+    if (!uid) return;
+    setData(null);
+    const unsubUser = onValue(ref(database, `users/${uid}`), (snap) => {
+      setData(snap.val() || {});
+      setNow(Date.now());
+    });
+    // para tama ang oras kahit mali ang clock ng phone
+    const unsubOffset = onValue(ref(database, ".info/serverTimeOffset"), (snap) => {
+      setOffset(snap.val() || 0);
+    });
+    // i-refresh ang "5m ago" habang bukas ang chat
+    const timer = setInterval(() => setNow(Date.now()), 30000);
+
+    return () => {
+      unsubUser();
+      unsubOffset();
+      clearInterval(timer);
+    };
+  }, [uid]);
+
+  if (!data) return { label: "", color: "#9ca3af" };
+
+  // Invisible: huwag ipakita kung kailan huling active
+  if (data.status === "invisible") return { label: "Offline", color: "#9ca3af" };
+
+  if (data.isOnline === true) {
+    if (data.status === "busy") return { label: "Busy", color: "#ef4444" };
+    if (data.status === "idle") return { label: "Idle", color: "#eab308" };
+    return { label: "Online", color: "#22c55e" };
+  }
+
+  const lastSeen = typeof data.lastSeen === "number" ? data.lastSeen : 0;
+  return { label: formatAgo(lastSeen, now + offset), color: "#9ca3af" };
+};
+
   const params = useLocalSearchParams<{
     uid: string;
     name: string;
@@ -252,6 +348,15 @@ function ChatPageContent() {
   const insets = useSafeAreaInsets();
   const { width: screenW, height: screenH } = useWindowDimensions();
   const currentUser = auth.currentUser;
+  const presence = useFriendPresence(friendUid);
+  // ── Responsive sizes (website + mobile) ─────────────────────────────────
+  const isWide = IS_WEB && screenW > 820;
+  const colW = Math.min(screenW, MAX_COLUMN_W); // lapad ng chat column
+  const mapW = Math.min(Math.round(colW * 0.58), 320); // lapad ng map sa bubble
+  const mapH = Math.round(mapW * 0.8);
+  const photoSize = Math.min(240, Math.round(colW * 0.55));
+  const thumbW = isWide ? 76 : 56; // theme picker thumbnails
+  const thumbH = isWide ? 110 : 80;
 
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [inputText, setInputText] = useState("");
@@ -308,6 +413,10 @@ function ChatPageContent() {
 
   // Viewer ng na-send na location (full map)
   const [viewLocation, setViewLocation] = useState<Coords | null>(null);
+
+  // Viewer ng na-send o natanggap na larawan (full-screen)
+  const [viewImage, setViewImage] = useState<string | null>(null);
+  const [uploadingImage, setUploadingImage] = useState(false);
 
   // Shared chat room id for both users
   const chatId =
@@ -391,31 +500,87 @@ function ChatPageContent() {
     };
   }, [currentUser]);
 
-  // ── Load saved theme para sa chat na ito ────────────────────────────────
-  useEffect(() => {
-    if (!currentUser || !chatId) return;
-    let active = true;
-    get(ref(database, `users/${currentUser.uid}/chatThemes/${chatId}`))
-      .then((snap) => {
-        if (!active || !snap.exists()) return;
-        const v = Number(snap.val());
-        if (Number.isInteger(v) && v >= 0 && v < THEMES.length) {
-          setThemeIndex(v);
-        }
-      })
-      .catch((e) => console.log("Error fetching chat theme:", e));
-    return () => {
-      active = false;
-    };
-  }, [currentUser, chatId]);
+  // ── Shared chat theme: parehong wallpaper sa sender at receiver ─────────
+  // Path: chats/{chatId}/theme
+  // Kapag may pumili ng theme, realtime itong matatanggap ng dalawang user.
+  const [sharedTheme, setSharedTheme] = useState<{
+    index: number;
+    changedByUid?: string;
+    changedByName?: string;
+    changedAt?: number;
+  } | null>(null);
 
-  const handleSelectTheme = (index: number) => {
-    setThemeIndex(index);
+  useEffect(() => {
+    if (!chatId) {
+      setThemeIndex(0);
+      setSharedTheme(null);
+      return;
+    }
+
+    const themeRef = ref(database, `chats/${chatId}/theme`);
+    const unsubscribe = onValue(
+      themeRef,
+      (snapshot) => {
+        if (!snapshot.exists()) {
+          setThemeIndex(0);
+          setSharedTheme(null);
+          return;
+        }
+
+        const value = snapshot.val();
+
+        // Backward compatibility kung may lumang numeric theme value.
+        const index =
+          typeof value === "number" ? value : Number(value?.index ?? 0);
+
+        if (Number.isInteger(index) && index >= 0 && index < THEMES.length) {
+          setThemeIndex(index);
+          setSharedTheme(
+            typeof value === "object"
+              ? {
+                  index,
+                  changedByUid: value.changedByUid || "",
+                  changedByName: value.changedByName || "",
+                  changedAt: value.changedAt || 0,
+                }
+              : { index }
+          );
+        }
+      },
+      (error) => {
+        console.log("Error listening to shared chat theme:", error);
+      }
+    );
+
+    return () => unsubscribe();
+  }, [chatId]);
+
+  const handleSelectTheme = async (index: number) => {
     if (!currentUser || !chatId) return;
-    set(
-      ref(database, `users/${currentUser.uid}/chatThemes/${chatId}`),
-      index
-    ).catch((e) => console.log("Error saving chat theme:", e));
+    if (!Number.isInteger(index) || index < 0 || index >= THEMES.length) return;
+
+    const changedByName =
+      myName ||
+      currentUser.displayName ||
+      currentUser.email?.split("@")[0] ||
+      "Someone";
+
+    const themeData = {
+      index,
+      changedByUid: currentUser.uid,
+      changedByName,
+      changedAt: Date.now(),
+    };
+
+    // Iisang shared record ang babasahin ng dalawang user.
+    // Ang onValue listener sa taas ang mag-a-update ng wallpaper sa parehong screen.
+    try {
+      await set(ref(database, `chats/${chatId}/theme`), themeData);
+      setShowThemePicker(false);
+    } catch (error) {
+      console.error("Error saving shared chat theme:", error);
+      notify("Theme Error", "Hindi na-save ang chat theme. Pakisubukan ulit.");
+    }
   };
 
   // ── Listen to messages (kasama na ang reactions, reply, at deleted) ─────
@@ -520,26 +685,28 @@ function ChatPageContent() {
       showToast("Location request sent");
     } catch (error) {
       console.error("Error requesting location:", error);
-      Alert.alert("Error", "Hindi na-send ang location request.");
+      notify("Error", "Hindi na-send ang location request.");
     }
   };
 
   const handleRequestLocationPress = () => {
+    if (!currentUser || !chatId || !friendUid) {
+      notify("Error", "Hindi mahanap ang chat na ito. Mag-login ulit.");
+      return;
+    }
     if (locationRequest?.status === "pending") {
       showToast(
-        locationRequest.fromUid === currentUser?.uid
+        locationRequest.fromUid === currentUser.uid
           ? "May pending request ka na"
           : "May request sa'yo, sagutin muna"
       );
       return;
     }
-    Alert.alert(
+    confirmAction(
       "Request Location",
       `Hingin ang location ni ${friendName || "friend"}?`,
-      [
-        { text: "Cancel", style: "cancel" },
-        { text: "Request", onPress: performRequestLocation },
-      ]
+      "Request",
+      performRequestLocation
     );
   };
 
@@ -574,7 +741,7 @@ function ChatPageContent() {
     try {
       const permission = await Location.requestForegroundPermissionsAsync();
       if (permission.status !== "granted") {
-        Alert.alert(
+        notify(
           "Location Permission Needed",
           "Please allow location access para maibahagi ang location mo."
         );
@@ -591,9 +758,9 @@ function ChatPageContent() {
       });
     } catch (error) {
       console.error("Error getting location:", error);
-      Alert.alert(
+      notify(
         "Location Error",
-        "Hindi makuha ang location mo. Siguraduhing naka-on ang GPS."
+        "Hindi makuha ang location mo. Siguraduhing naka-on ang GPS (at https ang website)."
       );
       setShareVisible(false);
     } finally {
@@ -618,6 +785,8 @@ function ChatPageContent() {
       );
       setShareVisible(false);
       setMyCoords(null);
+    } catch {
+      // may alert na sa handleSend
     } finally {
       setSendingLocation(false);
     }
@@ -643,7 +812,7 @@ function ChatPageContent() {
       }
     } catch (error) {
       console.error("Error saving reaction:", error);
-      Alert.alert("Error", "Hindi na-save ang reaction. Pakisubukan ulit.");
+      notify("Error", "Hindi na-save ang reaction. Pakisubukan ulit.");
     }
   };
 
@@ -692,7 +861,7 @@ function ChatPageContent() {
       showToast("Copied to clipboard");
     } catch (error) {
       console.error("Error copying message:", error);
-      Alert.alert("Error", "Hindi ma-copy ang message.");
+      notify("Error", "Hindi ma-copy ang message.");
     }
   };
 
@@ -727,7 +896,7 @@ function ChatPageContent() {
       }
     } catch (error) {
       console.error("Error pinning message:", error);
-      Alert.alert("Error", "Hindi na-pin ang message.");
+      notify("Error", "Hindi na-pin ang message.");
     }
   };
 
@@ -832,7 +1001,7 @@ function ChatPageContent() {
       showToast("Message unsent");
     } catch (error) {
       console.error("Error unsending message:", error);
-      Alert.alert("Error", "Hindi na-unsend ang message. Pakisubukan ulit.");
+      notify("Error", "Hindi na-unsend ang message. Pakisubukan ulit.");
     }
   };
 
@@ -842,24 +1011,19 @@ function ChatPageContent() {
     closeActionModal();
 
     if (target.senderId !== currentUser.uid) {
-      Alert.alert(
+      notify(
         "Cannot Unsend",
         "Sarili mo lang na message ang pwedeng i-unsend."
       );
       return;
     }
 
-    Alert.alert(
+    confirmAction(
       "Unsend Message",
       "Mabubura ang message na ito sa database at lalabas kung sino ang nag-unsend para sa lahat.",
-      [
-        { text: "Cancel", style: "cancel" },
-        {
-          text: "Unsend",
-          style: "destructive",
-          onPress: () => performUnsendMessage(target),
-        },
-      ]
+      "Unsend",
+      () => performUnsendMessage(target),
+      true
     );
   };
 
@@ -953,31 +1117,70 @@ function ChatPageContent() {
       );
     } catch (error) {
       console.error("Error sending message:", error);
-      Alert.alert("Error", "Hindi na-send ang message. Pakisubukan ulit.");
+      notify("Error", "Hindi na-send ang message. Pakisubukan ulit.");
       throw error;
     }
   };
 
-  // ── Pick image ──────────────────────────────────────────────────────────
-  const handlePickImage = async () => {
-    const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
-    if (!permission.granted) {
-      Alert.alert("Permission needed", "Please allow access to your photos.");
-      return;
+  // ── Enter = send (website), Shift+Enter = bagong linya ──────────────────
+  const handleKeyPress = (e: any) => {
+    if (!IS_WEB) return;
+    const key = e?.nativeEvent?.key;
+    const shift = e?.nativeEvent?.shiftKey ?? e?.shiftKey;
+    if (key === "Enter" && !shift) {
+      e.preventDefault?.();
+      if (inputText.trim().length > 0) {
+        handleSend().catch(() => {});
+      }
     }
+  };
 
-    const result = await ImagePicker.launchImageLibraryAsync({
-      mediaTypes: ["images"],
-      quality: 0.5,
-      base64: true, // demo only; in production upload to Firebase Storage
-    });
+  // ── Pick image and upload to Firebase Storage ────────────────────────────
+  const handlePickImage = async () => {
+    if (!currentUser || !chatId || !friendUid || uploadingImage) return;
 
-    if (!result.canceled && result.assets && result.assets.length > 0) {
+    try {
+      if (!IS_WEB) {
+        const permission =
+          await ImagePicker.requestMediaLibraryPermissionsAsync();
+        if (!permission.granted) {
+          notify("Permission needed", "Please allow access to your photos.");
+          return;
+        }
+      }
+
+      const result = await ImagePicker.launchImageLibraryAsync({
+        mediaTypes: ["images"],
+        quality: 0.85,
+        allowsEditing: false,
+        base64: false,
+      });
+
+      if (result.canceled || !result.assets?.length) return;
+
       const asset = result.assets[0];
+      if (!asset.uri) {
+        notify("Image Error", "Hindi mabasa ang napiling larawan.");
+        return;
+      }
+
+      setUploadingImage(true);
+
       const mime = asset.mimeType || "image/jpeg";
-      handleSend({ imageUrl: `data:${mime};base64,${asset.base64}` }).catch(
-        () => {}
-      );
+      const extension = mime.split("/")[1]?.replace("jpeg", "jpg") || "jpg";
+      const filePath = `chats/${chatId}/images/${currentUser.uid}_${Date.now()}.${extension}`;
+      const imageFileRef = storageRef(storage, filePath);
+      const blob = await uriToBlob(asset.uri);
+
+      await uploadBytes(imageFileRef, blob, { contentType: mime });
+      const downloadUrl = await getDownloadURL(imageFileRef);
+
+      await handleSend({ imageUrl: downloadUrl });
+    } catch (error) {
+      console.error("Error uploading/sending image:", error);
+      notify("Image Upload Failed", "Hindi na-upload o na-send ang larawan. Pakisubukan ulit.");
+    } finally {
+      setUploadingImage(false);
     }
   };
 
@@ -989,7 +1192,7 @@ function ChatPageContent() {
     try {
       const permission = await requestRecordingPermissionsAsync();
       if (!permission.granted) {
-        Alert.alert(
+        notify(
           "Microphone Permission Needed",
           "Please allow microphone access to record voice messages."
         );
@@ -1011,7 +1214,7 @@ function ChatPageContent() {
     } catch (error) {
       console.error("Error starting recording:", error);
       setIsRecording(false);
-      Alert.alert("Recording Error", "Hindi ma-start ang voice recording.");
+      notify("Recording Error", "Hindi ma-start ang voice recording.");
     }
   };
 
@@ -1059,9 +1262,8 @@ function ChatPageContent() {
       }
 
       const blob = await uriToBlob(uri);
-      const isWeb = Platform.OS === "web";
-      const ext = isWeb ? "webm" : "m4a";
-      const contentType = isWeb ? "audio/webm" : "audio/mp4";
+      const ext = IS_WEB ? "webm" : "m4a";
+      const contentType = IS_WEB ? "audio/webm" : "audio/mp4";
       const filePath = `chats/${chatId}/voice/${currentUser.uid}_${Date.now()}.${ext}`;
       const voiceFileRef = storageRef(storage, filePath);
 
@@ -1075,7 +1277,7 @@ function ChatPageContent() {
       });
     } catch (error) {
       console.error("Error saving/sending voice message:", error);
-      Alert.alert(
+      notify(
         "Voice Upload Failed",
         "Hindi na-save o na-send ang voice message. Pakisubukan ulit."
       );
@@ -1114,7 +1316,7 @@ function ChatPageContent() {
       }
     } catch (error) {
       console.error("Error playing audio:", error);
-      Alert.alert("Playback Error", "Hindi ma-play ang voice message.");
+      notify("Playback Error", "Hindi ma-play ang voice message.");
     }
   };
 
@@ -1315,19 +1517,29 @@ function ChatPageContent() {
                 )}
 
                 {item.image && (
-                  <Image
-                    source={{ uri: item.image }}
-                    style={{
-                      width: 200,
-                      height: 200,
-                      borderRadius: 12,
-                      marginBottom: item.text || item.audio ? 8 : 0,
-                    }}
-                    resizeMode="cover"
-                  />
+                  <TouchableOpacity
+                    activeOpacity={0.9}
+                    onPress={() => setViewImage(item.image!)}
+                    onLongPress={() => openMessageActions(item)}
+                    style={{ marginBottom: item.text || item.audio ? 8 : 0 }}
+                  >
+                    <Image
+                      source={{ uri: item.image }}
+                      style={{
+                        width: photoSize,
+                        height: photoSize,
+                        borderRadius: 12,
+                        backgroundColor: "#e5e7eb",
+                      }}
+                      resizeMode="cover"
+                      onError={() =>
+                        console.warn("Unable to load chat image:", item.image)
+                      }
+                    />
+                  </TouchableOpacity>
                 )}
 
-                {/* ── Location map card ───────────────────────────────── */}
+                {/* ── Location map card (kita ang buong mapa) ─────────── */}
                 {item.location && (
                   <TouchableOpacity
                     activeOpacity={0.9}
@@ -1335,27 +1547,45 @@ function ChatPageContent() {
                     onLongPress={() => openMessageActions(item)}
                   >
                     <View
-                      pointerEvents="none"
                       style={{
-                        width: 220,
-                        height: 150,
+                        width: mapW,
+                        height: mapH,
                         borderRadius: 12,
                         overflow: "hidden",
                         backgroundColor: "#e5e7eb",
                       }}
                     >
-                      <MapView
-                        style={{ flex: 1 }}
-                        initialRegion={regionFor(item.location)}
-                        liteMode={Platform.OS === "android"}
-                        scrollEnabled={false}
-                        zoomEnabled={false}
-                        rotateEnabled={false}
-                        pitchEnabled={false}
-                        toolbarEnabled={false}
+                      {/* pointerEvents sa loob ng style para gumana sa web */}
+                      <View style={{ flex: 1 }} pointerEvents="none">
+                        <MapView
+                          style={{ flex: 1 }}
+                          initialRegion={regionFor(item.location, 0.004)}
+                          scrollEnabled={false}
+                          zoomEnabled={false}
+                          rotateEnabled={false}
+                          pitchEnabled={false}
+                          toolbarEnabled={false}
+                        >
+                          <Marker coordinate={item.location} />
+                        </MapView>
+                      </View>
+                      {/* Expand badge */}
+                      <View
+                        pointerEvents="none"
+                        style={{
+                          position: "absolute",
+                          top: 8,
+                          right: 8,
+                          width: 28,
+                          height: 28,
+                          borderRadius: 14,
+                          backgroundColor: "rgba(0,0,0,0.55)",
+                          alignItems: "center",
+                          justifyContent: "center",
+                        }}
                       >
-                        <Marker coordinate={item.location} />
-                      </MapView>
+                        <Ionicons name="expand" size={15} color="#ffffff" />
+                      </View>
                     </View>
                     <View
                       style={{
@@ -1439,9 +1669,11 @@ function ChatPageContent() {
 
                 {!!item.text && (
                   <Text
-                    className={`text-[15px] ${
-                      isMe ? "text-white" : "text-gray-900"
-                    }`}
+                    style={{
+                      fontSize: 15,
+                      lineHeight: 21,
+                      color: isMe ? "#ffffff" : "#111827",
+                    }}
                   >
                     {item.text}
                   </Text>
@@ -1567,12 +1799,27 @@ function ChatPageContent() {
     }
   }
 
+  // Common style ng mga bottom sheet (nakagitna at may max width sa website)
+  const sheetWrapStyle = {
+    position: "absolute" as const,
+    left: 0,
+    right: 0,
+    bottom: 0,
+    alignItems: "center" as const,
+  };
+
   return (
-    // Buong screen ay may theme wallpaper galing sa assets/Theme
+    // Buong screen/browser window ay may theme wallpaper galing sa assets/Theme
     <ImageBackground
       source={THEMES[themeIndex]}
       resizeMode="cover"
-      style={{ flex: 1, backgroundColor: "#111827" }}
+      style={{
+        flex: 1,
+        width: "100%",
+        height: "100%",
+        backgroundColor: "#111827",
+      }}
+      imageStyle={{ width: "100%", height: "100%" }}
     >
       <StatusBar barStyle="light-content" />
       {/* Dark overlay para readable ang text kahit anong picture */}
@@ -1584,7 +1831,7 @@ function ChatPageContent() {
           left: 0,
           right: 0,
           bottom: 0,
-          backgroundColor: OVERLAY,
+          backgroundColor: isWide ? "rgba(0,0,0,0.38)" : OVERLAY,
         }}
       />
 
@@ -1593,455 +1840,628 @@ function ChatPageContent() {
         style={{ flex: 1, backgroundColor: "transparent" }}
         edges={["top"]}
       >
-        <KeyboardAvoidingView
-          style={{ flex: 1 }}
-          behavior={Platform.OS === "ios" ? "padding" : "height"}
-          keyboardVerticalOffset={0}
+        {/* Chat column: full width sa mobile, centered card sa website */}
+        <View
+          style={{
+            flex: 1,
+            width: "100%",
+            maxWidth: MAX_COLUMN_W,
+            alignSelf: "center",
+            ...(isWide
+              ? {
+                  borderLeftWidth: 1,
+                  borderRightWidth: 1,
+                  borderColor: "rgba(255,255,255,0.15)",
+                  backgroundColor: "rgba(0,0,0,0.12)",
+                }
+              : null),
+          }}
         >
-          {/* ── HEADER (floating box, bilog ang lahat ng corners) ─────── */}
-          <View style={{ paddingHorizontal: 12, paddingTop: 8, paddingBottom: 4 }}>
+          <KeyboardAvoidingView
+            style={{ flex: 1 }}
+            behavior={Platform.OS === "ios" ? "padding" : "height"}
+            keyboardVerticalOffset={0}
+          >
+            {/* ── HEADER (floating box, bilog ang lahat ng corners) ───── */}
             <View
-              className="flex-row items-center px-3 py-2.5"
-              style={{
-                backgroundColor: GLASS_DARK,
-                borderRadius: 32,
-                borderWidth: 1,
-                borderColor: "rgba(255,255,255,0.22)",
-                shadowColor: "#000",
-                shadowOpacity: 0.3,
-                shadowRadius: 8,
-                shadowOffset: { width: 0, height: 4 },
-                elevation: 6,
-              }}
+              style={{ paddingHorizontal: 12, paddingTop: 8, paddingBottom: 4 }}
             >
-              <TouchableOpacity
-                onPress={() => router.back()}
-                className="w-10 h-10 rounded-full items-center justify-center mr-2"
-                style={{ backgroundColor: "rgba(255,255,255,0.18)" }}
+              <View
+                className="flex-row items-center px-3 py-2.5"
+                style={{
+                  backgroundColor: GLASS_DARK,
+                  borderRadius: 32,
+                  borderWidth: 1,
+                  borderColor: "rgba(255,255,255,0.22)",
+                  shadowColor: "#000",
+                  shadowOpacity: 0.3,
+                  shadowRadius: 8,
+                  shadowOffset: { width: 0, height: 4 },
+                  elevation: 6,
+                }}
               >
-                <Ionicons name="chevron-back" size={24} color="#ffffff" />
-              </TouchableOpacity>
+                <TouchableOpacity
+                  onPress={() => router.back()}
+                  className="w-10 h-10 rounded-full items-center justify-center mr-2"
+                  style={{ backgroundColor: "rgba(255,255,255,0.18)" }}
+                >
+                  <Ionicons name="chevron-back" size={24} color="#ffffff" />
+                </TouchableOpacity>
 
-              <View className="relative">
-                <View
+                <View className="relative">
+                  <View
+                    style={{
+                      borderRadius: 999,
+                      borderWidth: 2,
+                      borderColor: ACCENT,
+                    }}
+                  >
+                    <FriendAvatar
+                      size={40}
+                      uri={friendImage}
+                      failed={avatarFailed}
+                      onError={() => setAvatarFailed(true)}
+                    />
+                  </View>
+                 <View
+  className="absolute bottom-0 right-0 w-3 h-3 rounded-full border-2 border-white"
+  style={{ backgroundColor: presence.color }}
+/></View>
+
+                <View className="ml-3 flex-1">
+                  <Text
+                    className="text-base font-bold text-white"
+                    numberOfLines={1}
+                  >
+                    {friendName || "Chat"}
+                  </Text>
+                  <Text
+  className="text-xs"
+  numberOfLines={1}
+  style={{ color: "rgba(255,255,255,0.75)" }}
+>
+  {presence.label}
+</Text>
+                </View>
+
+                {/* Request Location button */}
+                <TouchableOpacity
+                  onPress={handleRequestLocationPress}
+                  className="w-10 h-10 rounded-full items-center justify-center mr-2"
                   style={{
-                    borderRadius: 999,
-                    borderWidth: 2,
-                    borderColor: ACCENT,
+                    backgroundColor: outgoingPending
+                      ? ACCENT
+                      : "rgba(255,255,255,0.18)",
                   }}
                 >
-                  <FriendAvatar
-                    size={40}
-                    uri={friendImage}
-                    failed={avatarFailed}
-                    onError={() => setAvatarFailed(true)}
-                  />
-                </View>
-                <View className="absolute bottom-0 right-0 w-3 h-3 bg-green-500 rounded-full border-2 border-white" />
-              </View>
+                  <Ionicons name="location" size={22} color="#ffffff" />
+                </TouchableOpacity>
 
-              <View className="ml-3 flex-1">
-                <Text
-                  className="text-base font-bold text-white"
-                  numberOfLines={1}
-                >
-                  {friendName || "Chat"}
-                </Text>
-                <Text
-                  className="text-xs"
-                  style={{ color: "rgba(255,255,255,0.75)" }}
-                >
-                  Active Now
-                </Text>
-              </View>
-
-              {/* Request Location button */}
-              <TouchableOpacity
-                onPress={handleRequestLocationPress}
-                className="w-10 h-10 rounded-full items-center justify-center mr-2"
-                style={{
-                  backgroundColor: outgoingPending
-                    ? ACCENT
-                    : "rgba(255,255,255,0.18)",
-                }}
-              >
-                <Ionicons name="location" size={22} color="#ffffff" />
-              </TouchableOpacity>
-
-              {/* Theme button */}
-              <TouchableOpacity
-                onPress={() => setShowThemePicker((v) => !v)}
-                className="w-10 h-10 rounded-full items-center justify-center"
-                style={{
-                  backgroundColor: showThemePicker
-                    ? ACCENT
-                    : "rgba(255,255,255,0.18)",
-                }}
-              >
-                <Ionicons name="color-palette" size={22} color="#ffffff" />
-              </TouchableOpacity>
-            </View>
-
-            {/* ── WAITING FOR LOCATION BANNER (ako ang nag-request) ───── */}
-            {outgoingPending && (
-              <View
-                style={{
-                  marginTop: 6,
-                  backgroundColor: GLASS_DARK,
-                  borderRadius: 16,
-                  borderWidth: 1,
-                  borderColor: "rgba(255,255,255,0.2)",
-                  paddingHorizontal: 12,
-                  paddingVertical: 8,
-                  flexDirection: "row",
-                  alignItems: "center",
-                }}
-              >
-                <ActivityIndicator
-                  size="small"
-                  color="#fca5a5"
-                  style={{ marginRight: 8 }}
-                />
-                <Text
-                  numberOfLines={1}
-                  style={{ flex: 1, fontSize: 13, color: "#ffffff" }}
-                >
-                  Waiting for {friendName || "friend"} to share location...
-                </Text>
+                {/* Theme button */}
                 <TouchableOpacity
-                  onPress={handleCancelMyRequest}
-                  style={{ padding: 4, marginLeft: 8 }}
+                  onPress={() => setShowThemePicker((v) => !v)}
+                  className="w-10 h-10 rounded-full items-center justify-center"
+                  style={{
+                    backgroundColor: showThemePicker
+                      ? ACCENT
+                      : "rgba(255,255,255,0.18)",
+                  }}
+                >
+                  <Ionicons name="color-palette" size={22} color="#ffffff" />
+                </TouchableOpacity>
+              </View>
+
+              {/* ── WAITING FOR LOCATION BANNER (ako ang nag-request) ─── */}
+              {outgoingPending && (
+                <View
+                  style={{
+                    marginTop: 6,
+                    backgroundColor: GLASS_DARK,
+                    borderRadius: 16,
+                    borderWidth: 1,
+                    borderColor: "rgba(255,255,255,0.2)",
+                    paddingHorizontal: 12,
+                    paddingVertical: 8,
+                    flexDirection: "row",
+                    alignItems: "center",
+                  }}
+                >
+                  <ActivityIndicator
+                    size="small"
+                    color="#fca5a5"
+                    style={{ marginRight: 8 }}
+                  />
+                  <Text
+                    numberOfLines={1}
+                    style={{ flex: 1, fontSize: 13, color: "#ffffff" }}
+                  >
+                    Waiting for {friendName || "friend"} to share location...
+                  </Text>
+                  <TouchableOpacity
+                    onPress={handleCancelMyRequest}
+                    style={{ padding: 4, marginLeft: 8 }}
+                  >
+                    <Ionicons
+                      name="close"
+                      size={18}
+                      color="rgba(255,255,255,0.8)"
+                    />
+                  </TouchableOpacity>
+                </View>
+              )}
+
+              {/* ── PINNED MESSAGE BANNER ─────────────────────────────── */}
+              {pinnedMessage && (
+                <View
+                  style={{
+                    marginTop: 6,
+                    backgroundColor: GLASS_DARK,
+                    borderRadius: 16,
+                    borderWidth: 1,
+                    borderColor: "rgba(255,255,255,0.2)",
+                    paddingHorizontal: 12,
+                    paddingVertical: 8,
+                    flexDirection: "row",
+                    alignItems: "center",
+                  }}
                 >
                   <Ionicons
-                    name="close"
-                    size={18}
-                    color="rgba(255,255,255,0.8)"
+                    name="pin"
+                    size={16}
+                    color="#fca5a5"
+                    style={{ marginRight: 8 }}
                   />
-                </TouchableOpacity>
+                  <TouchableOpacity
+                    onPress={() => scrollToMessageId(pinnedMessage.id)}
+                    style={{ flex: 1 }}
+                    activeOpacity={0.8}
+                  >
+                    <Text
+                      style={{
+                        fontSize: 11,
+                        fontWeight: "700",
+                        color: "#fca5a5",
+                      }}
+                    >
+                      Pinned • {pinnedMessage.senderName}
+                    </Text>
+                    <Text
+                      numberOfLines={1}
+                      style={{ fontSize: 13, color: "#ffffff" }}
+                    >
+                      {getMessagePreview(pinnedMessage)}
+                    </Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    onPress={handleUnpinBanner}
+                    style={{ padding: 4, marginLeft: 8 }}
+                  >
+                    <Ionicons
+                      name="close"
+                      size={18}
+                      color="rgba(255,255,255,0.8)"
+                    />
+                  </TouchableOpacity>
+                </View>
+              )}
+
+              {/* ── SHARED THEME CHANGE NOTICE ─────────────────────────── */}
+              {sharedTheme?.changedByName ? (
+                <View
+                  style={{
+                    marginTop: 6,
+                    backgroundColor: "rgba(0,0,0,0.48)",
+                    borderRadius: 14,
+                    borderWidth: 1,
+                    borderColor: "rgba(255,255,255,0.18)",
+                    paddingHorizontal: 12,
+                    paddingVertical: 8,
+                    flexDirection: "row",
+                    alignItems: "center",
+                  }}
+                >
+                  <Ionicons
+                    name="color-palette"
+                    size={15}
+                    color="#fca5a5"
+                    style={{ marginRight: 8 }}
+                  />
+                  <Text
+                    numberOfLines={2}
+                    style={{
+                      flex: 1,
+                      color: "rgba(255,255,255,0.95)",
+                      fontSize: 12,
+                    }}
+                  >
+                    {sharedTheme.changedByName} changed the chat theme
+                  </Text>
+                </View>
+              ) : null}
+            </View>
+
+            {/* ── MESSAGES LIST ────────────────────────────────────────── */}
+            <View style={{ flex: 1 }}>
+              {loading ? (
+                <View className="flex-1 justify-center items-center">
+                  <ActivityIndicator size="large" color="#ffffff" />
+                </View>
+              ) : (
+                <FlatList
+                  ref={flatListRef}
+                  data={messages}
+                  keyExtractor={(item) => item.id}
+                  renderItem={renderMessage}
+                  inverted
+                  keyboardShouldPersistTaps="handled"
+                  keyboardDismissMode={
+                    Platform.OS === "ios" ? "interactive" : "on-drag"
+                  }
+                  contentContainerStyle={{ paddingVertical: 16 }}
+                  showsVerticalScrollIndicator={false}
+                  onScrollToIndexFailed={() => {}}
+                />
+              )}
+
+              {/* Subtle toast feedback */}
+              {toastText && (
+                <View
+                  pointerEvents="none"
+                  style={{
+                    position: "absolute",
+                    bottom: 12,
+                    alignSelf: "center",
+                    backgroundColor: "rgba(17,24,39,0.9)",
+                    paddingHorizontal: 16,
+                    paddingVertical: 8,
+                    borderRadius: 999,
+                  }}
+                >
+                  <Text
+                    style={{ color: "#ffffff", fontSize: 13, fontWeight: "600" }}
+                  >
+                    {toastText}
+                  </Text>
+                </View>
+              )}
+            </View>
+
+            {/* ── THEME PICKER STRIP ───────────────────────────────────── */}
+            {showThemePicker && (
+              <View
+                style={{
+                  backgroundColor: GLASS_DARK,
+                  borderTopWidth: 1,
+                  borderTopColor: "rgba(255,255,255,0.15)",
+                  paddingVertical: 10,
+                }}
+              >
+                <Text
+                  className="text-xs font-semibold px-4 mb-2"
+                  style={{ color: "rgba(255,255,255,0.85)" }}
+                >
+                  Chat Theme
+                </Text>
+                <ScrollView
+                  horizontal
+                  showsHorizontalScrollIndicator={false}
+                  contentContainerStyle={{
+                    paddingHorizontal: 12,
+                    // sa website, nakagitna ang mga theme kapag kasya lahat
+                    flexGrow: 1,
+                    justifyContent: isWide ? "center" : "flex-start",
+                  }}
+                >
+                  {THEMES.map((img, i) => {
+                    const selected = i === themeIndex;
+                    return (
+                      <TouchableOpacity
+                        key={i}
+                        onPress={() => handleSelectTheme(i)}
+                        activeOpacity={0.8}
+                        style={{
+                          marginRight: i === THEMES.length - 1 ? 0 : 10,
+                          borderRadius: 14,
+                          borderWidth: 2.5,
+                          borderColor: selected ? ACCENT : "transparent",
+                          padding: 2,
+                        }}
+                      >
+                        <Image
+                          source={img}
+                          style={{
+                            width: thumbW,
+                            height: thumbH,
+                            borderRadius: 10,
+                          }}
+                          resizeMode="cover"
+                        />
+                        {selected && (
+                          <View
+                            style={{
+                              position: "absolute",
+                              bottom: 6,
+                              right: 6,
+                              width: 20,
+                              height: 20,
+                              borderRadius: 10,
+                              backgroundColor: ACCENT,
+                              alignItems: "center",
+                              justifyContent: "center",
+                            }}
+                          >
+                            <Ionicons name="checkmark" size={14} color="#fff" />
+                          </View>
+                        )}
+                      </TouchableOpacity>
+                    );
+                  })}
+                </ScrollView>
               </View>
             )}
 
-            {/* ── PINNED MESSAGE BANNER ───────────────────────────────── */}
-            {pinnedMessage && (
+            {/* ── REPLY PREVIEW BAR ────────────────────────────────────── */}
+            {replyingTo && (
               <View
                 style={{
-                  marginTop: 6,
                   backgroundColor: GLASS_DARK,
-                  borderRadius: 16,
-                  borderWidth: 1,
-                  borderColor: "rgba(255,255,255,0.2)",
-                  paddingHorizontal: 12,
+                  borderTopWidth: 1,
+                  borderTopColor: "rgba(255,255,255,0.15)",
+                  paddingHorizontal: 14,
                   paddingVertical: 8,
                   flexDirection: "row",
                   alignItems: "center",
                 }}
               >
-                <Ionicons
-                  name="pin"
-                  size={16}
-                  color="#fca5a5"
-                  style={{ marginRight: 8 }}
+                <View
+                  style={{
+                    width: 3,
+                    height: 32,
+                    backgroundColor: ACCENT,
+                    borderRadius: 2,
+                    marginRight: 10,
+                  }}
                 />
-                <TouchableOpacity
-                  onPress={() => scrollToMessageId(pinnedMessage.id)}
-                  style={{ flex: 1 }}
-                  activeOpacity={0.8}
-                >
+                <View style={{ flex: 1 }}>
                   <Text
+                    numberOfLines={1}
                     style={{
-                      fontSize: 11,
+                      fontSize: 12,
                       fontWeight: "700",
                       color: "#fca5a5",
                     }}
                   >
-                    Pinned • {pinnedMessage.senderName}
+                    Replying to {replyingTo.senderName}
                   </Text>
                   <Text
                     numberOfLines={1}
-                    style={{ fontSize: 13, color: "#ffffff" }}
+                    style={{ fontSize: 13, color: "rgba(255,255,255,0.9)" }}
                   >
-                    {getMessagePreview(pinnedMessage)}
+                    {getMessagePreview(replyingTo)}
                   </Text>
-                </TouchableOpacity>
+                </View>
                 <TouchableOpacity
-                  onPress={handleUnpinBanner}
-                  style={{ padding: 4, marginLeft: 8 }}
+                  onPress={() => setReplyingTo(null)}
+                  style={{ padding: 6 }}
                 >
                   <Ionicons
-                    name="close"
-                    size={18}
+                    name="close-circle"
+                    size={20}
                     color="rgba(255,255,255,0.8)"
                   />
                 </TouchableOpacity>
               </View>
             )}
-          </View>
 
-          {/* ── MESSAGES LIST ──────────────────────────────────────────── */}
-          <View style={{ flex: 1 }}>
-            {loading ? (
-              <View className="flex-1 justify-center items-center">
-                <ActivityIndicator size="large" color="#ffffff" />
-              </View>
-            ) : (
-              <FlatList
-                ref={flatListRef}
-                data={messages}
-                keyExtractor={(item) => item.id}
-                renderItem={renderMessage}
-                inverted
-                keyboardShouldPersistTaps="handled"
-                keyboardDismissMode={
-                  Platform.OS === "ios" ? "interactive" : "on-drag"
-                }
-                contentContainerStyle={{ paddingVertical: 16 }}
-                showsVerticalScrollIndicator={false}
-                onScrollToIndexFailed={() => {}}
-              />
-            )}
-
-            {/* Subtle toast feedback */}
-            {toastText && (
-              <View
-                pointerEvents="none"
-                style={{
-                  position: "absolute",
-                  bottom: 12,
-                  alignSelf: "center",
-                  backgroundColor: "rgba(17,24,39,0.9)",
-                  paddingHorizontal: 16,
-                  paddingVertical: 8,
-                  borderRadius: 999,
-                }}
-              >
-                <Text style={{ color: "#ffffff", fontSize: 13, fontWeight: "600" }}>
-                  {toastText}
-                </Text>
-              </View>
-            )}
-          </View>
-
-          {/* ── THEME PICKER STRIP ─────────────────────────────────────── */}
-          {showThemePicker && (
+            {/* ── INPUT AREA ───────────────────────────────────────────── */}
             <View
               style={{
-                backgroundColor: GLASS_DARK,
-                borderTopWidth: 1,
-                borderTopColor: "rgba(255,255,255,0.15)",
-                paddingVertical: 10,
-              }}
-            >
-              <Text
-                className="text-xs font-semibold px-4 mb-2"
-                style={{ color: "rgba(255,255,255,0.85)" }}
-              >
-                Chat Theme
-              </Text>
-              <ScrollView
-                horizontal
-                showsHorizontalScrollIndicator={false}
-                contentContainerStyle={{ paddingHorizontal: 12 }}
-              >
-                {THEMES.map((img, i) => {
-                  const selected = i === themeIndex;
-                  return (
-                    <TouchableOpacity
-                      key={i}
-                      onPress={() => handleSelectTheme(i)}
-                      activeOpacity={0.8}
-                      style={{
-                        marginRight: 10,
-                        borderRadius: 14,
-                        borderWidth: 2.5,
-                        borderColor: selected ? ACCENT : "transparent",
-                        padding: 2,
-                      }}
-                    >
-                      <Image
-                        source={img}
-                        style={{ width: 56, height: 80, borderRadius: 10 }}
-                        resizeMode="cover"
-                      />
-                      {selected && (
-                        <View
-                          style={{
-                            position: "absolute",
-                            bottom: 6,
-                            right: 6,
-                            width: 20,
-                            height: 20,
-                            borderRadius: 10,
-                            backgroundColor: ACCENT,
-                            alignItems: "center",
-                            justifyContent: "center",
-                          }}
-                        >
-                          <Ionicons name="checkmark" size={14} color="#fff" />
-                        </View>
-                      )}
-                    </TouchableOpacity>
-                  );
-                })}
-              </ScrollView>
-            </View>
-          )}
-
-          {/* ── REPLY PREVIEW BAR ──────────────────────────────────────── */}
-          {replyingTo && (
-            <View
-              style={{
-                backgroundColor: GLASS_DARK,
-                borderTopWidth: 1,
-                borderTopColor: "rgba(255,255,255,0.15)",
-                paddingHorizontal: 14,
-                paddingVertical: 8,
                 flexDirection: "row",
-                alignItems: "center",
+                alignItems: "flex-end",
+                paddingHorizontal: 12,
+                paddingTop: 8,
+                backgroundColor: GLASS_DARK,
+                borderTopWidth: 1,
+                borderTopColor: "rgba(255,255,255,0.15)",
+                paddingBottom: keyboardVisible
+                  ? 8
+                  : Math.max(insets.bottom, 8),
               }}
             >
-              <View
-                style={{
-                  width: 3,
-                  height: 32,
-                  backgroundColor: ACCENT,
-                  borderRadius: 2,
-                  marginRight: 10,
-                }}
-              />
-              <View style={{ flex: 1 }}>
-                <Text
-                  numberOfLines={1}
+              {isRecording ? (
+                <View
                   style={{
-                    fontSize: 12,
-                    fontWeight: "700",
-                    color: "#fca5a5",
+                    flex: 1,
+                    minHeight: CONTROL_H,
+                    flexDirection: "row",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    backgroundColor: "#fef2f2",
+                    borderWidth: 1,
+                    borderColor: "#fecaca",
+                    borderRadius: CONTROL_H / 2,
+                    paddingHorizontal: 8,
                   }}
                 >
-                  Replying to {replyingTo.senderName}
-                </Text>
-                <Text
-                  numberOfLines={1}
-                  style={{ fontSize: 13, color: "rgba(255,255,255,0.9)" }}
-                >
-                  {getMessagePreview(replyingTo)}
-                </Text>
-              </View>
-              <TouchableOpacity
-                onPress={() => setReplyingTo(null)}
-                style={{ padding: 6 }}
-              >
-                <Ionicons
-                  name="close-circle"
-                  size={20}
-                  color="rgba(255,255,255,0.8)"
-                />
-              </TouchableOpacity>
-            </View>
-          )}
+                  <TouchableOpacity
+                    onPress={handleCancelRecording}
+                    style={{
+                      width: 34,
+                      height: 34,
+                      borderRadius: 17,
+                      backgroundColor: "#ffffff",
+                      alignItems: "center",
+                      justifyContent: "center",
+                    }}
+                  >
+                    <Ionicons name="trash-outline" size={20} color="#6b7280" />
+                  </TouchableOpacity>
 
-          {/* ── INPUT AREA ─────────────────────────────────────────────── */}
-          <View
-            className="flex-row items-end px-3 pt-2"
-            style={{
-              backgroundColor: GLASS_DARK,
-              borderTopWidth: 1,
-              borderTopLeftRadius: 24,
-              borderTopRightRadius: 24,
-              paddingTop: 10,
-              borderTopColor: "rgba(255,255,255,0.15)",
-              paddingBottom: keyboardVisible ? 8 : Math.max(insets.bottom, 8),
-            }}
-          >
-            {isRecording ? (
-              <View className="flex-1 flex-row items-center justify-between bg-red-50 border border-red-200 rounded-full px-3 py-1.5">
-                <TouchableOpacity
-                  onPress={handleCancelRecording}
-                  className="p-1.5 rounded-full bg-white"
-                >
-                  <Ionicons name="trash-outline" size={20} color="#6b7280" />
-                </TouchableOpacity>
+                  <View style={{ flexDirection: "row", alignItems: "center" }}>
+                    <View
+                      style={{
+                        width: 10,
+                        height: 10,
+                        borderRadius: 5,
+                        backgroundColor: "#dc2626",
+                        marginRight: 8,
+                      }}
+                    />
+                    <Text
+                      style={{
+                        fontSize: 14,
+                        fontWeight: "600",
+                        color: "#dc2626",
+                        marginRight: 8,
+                      }}
+                    >
+                      Recording
+                    </Text>
+                    <Text style={{ fontSize: 14, color: "#374151" }}>
+                      {formatAudioTime(
+                        Math.floor((recorderState.durationMillis || 0) / 1000)
+                      )}
+                    </Text>
+                  </View>
 
-                <View className="flex-row items-center">
-                  <View className="w-2.5 h-2.5 rounded-full bg-red-600 mr-2" />
-                  <Text className="text-sm font-semibold text-red-600 mr-2">
-                    Recording
-                  </Text>
-                  <Text className="text-sm font-mono text-gray-700">
-                    {formatAudioTime(
-                      Math.floor((recorderState.durationMillis || 0) / 1000)
-                    )}
-                  </Text>
+                  <TouchableOpacity
+                    onPress={handleStopAndSendRecording}
+                    style={{
+                      width: 34,
+                      height: 34,
+                      borderRadius: 17,
+                      backgroundColor: "#dc2626",
+                      alignItems: "center",
+                      justifyContent: "center",
+                    }}
+                  >
+                    <Ionicons name="send" size={17} color="#ffffff" />
+                  </TouchableOpacity>
                 </View>
-
-                <TouchableOpacity
-                  onPress={handleStopAndSendRecording}
-                  className="w-9 h-9 rounded-full bg-red-600 items-center justify-center"
-                >
-                  <Ionicons name="send" size={18} color="#ffffff" />
-                </TouchableOpacity>
-              </View>
-            ) : uploadingVoice ? (
-              <View className="flex-1 flex-row items-center justify-center bg-white/90 rounded-full px-4 py-2.5">
-                <ActivityIndicator size="small" color={ACCENT} />
-                <Text className="ml-2 text-sm font-medium text-gray-600">
-                  Sending voice message...
-                </Text>
-              </View>
-            ) : (
-              <>
-                <TouchableOpacity
-                  onPress={handlePickImage}
-                  className="mr-2 p-2 mb-0.5"
-                >
-                  <Ionicons name="image" size={26} color="#ffffff" />
-                </TouchableOpacity>
-
+              ) : uploadingVoice ? (
                 <View
-                  className="flex-1 flex-row items-center rounded-full px-4 py-2"
-                  style={{ backgroundColor: "rgba(255,255,255,0.92)" }}
+                  style={{
+                    flex: 1,
+                    minHeight: CONTROL_H,
+                    flexDirection: "row",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    backgroundColor: "rgba(255,255,255,0.9)",
+                    borderRadius: CONTROL_H / 2,
+                    paddingHorizontal: 16,
+                  }}
                 >
-                  <TextInput
-                    ref={inputRef}
-                    className="flex-1 text-base text-gray-800 max-h-24"
-                    placeholder="Message..."
-                    placeholderTextColor="#9ca3af"
-                    value={inputText}
-                    onChangeText={setInputText}
-                    multiline
-                    onFocus={() =>
-                      setTimeout(
-                        () =>
-                          flatListRef.current?.scrollToOffset({
-                            offset: 0,
-                            animated: true,
-                          }),
-                        100
-                      )
-                    }
-                  />
+                  <ActivityIndicator size="small" color={ACCENT} />
+                  <Text
+                    style={{
+                      marginLeft: 8,
+                      fontSize: 14,
+                      fontWeight: "500",
+                      color: "#4b5563",
+                    }}
+                  >
+                    Sending voice message...
+                  </Text>
                 </View>
+              ) : (
+                <>
+                  {/* Image button — parehong taas ng text box */}
+                  <TouchableOpacity
+                    onPress={handlePickImage}
+                    style={{
+                      width: CONTROL_H,
+                      height: CONTROL_H,
+                      alignItems: "center",
+                      justifyContent: "center",
+                      marginRight: 4,
+                    }}
+                  >
+                    <Ionicons name="image" size={26} color="#ffffff" />
+                  </TouchableOpacity>
 
-                {inputText.trim().length > 0 ? (
-                  <TouchableOpacity
-                    onPress={() => handleSend().catch(() => {})}
-                    className="ml-2 w-10 h-10 rounded-full items-center justify-center mb-0.5"
-                    style={{ backgroundColor: ACCENT }}
+                  {/* Text box: nakagitna ang text, pantay ang taas/baba */}
+                  <View
+                    style={{
+                      flex: 1,
+                      minHeight: CONTROL_H,
+                      justifyContent: "center",
+                      borderRadius: CONTROL_H / 2,
+                      paddingHorizontal: 18,
+                      paddingVertical: 12,
+                      backgroundColor: "rgba(255,255,255,0.92)",
+                    }}
                   >
-                    <Ionicons name="send" size={20} color="#ffffff" />
-                  </TouchableOpacity>
-                ) : (
-                  <TouchableOpacity
-                    onPress={handleStartRecording}
-                    className="ml-2 w-10 h-10 rounded-full items-center justify-center mb-0.5"
-                    style={{ backgroundColor: ACCENT }}
-                  >
-                    <Ionicons name="mic" size={22} color="#ffffff" />
-                  </TouchableOpacity>
-                )}
-              </>
-            )}
-          </View>
-        </KeyboardAvoidingView>
+                    <TextInput
+                      ref={inputRef}
+                      placeholder="Message..."
+                      placeholderTextColor="#9ca3af"
+                      value={inputText}
+                      onChangeText={setInputText}
+                      onKeyPress={handleKeyPress}
+                      multiline
+                      style={[
+                        {
+                          fontSize: 16,
+                          lineHeight: 20,
+                          maxHeight: 100,
+                          color: "#1f2937",
+                          paddingTop: 0,
+                          paddingBottom: 0,
+                          paddingHorizontal: 0,
+                          margin: 0,
+                          textAlignVertical: "center",
+                        },
+                        IS_WEB ? ({ outlineStyle: "none" } as any) : null,
+                      ]}
+                      onFocus={() =>
+                        setTimeout(
+                          () =>
+                            flatListRef.current?.scrollToOffset({
+                              offset: 0,
+                              animated: true,
+                            }),
+                          100
+                        )
+                      }
+                    />
+                  </View>
+
+                  {inputText.trim().length > 0 ? (
+                    <TouchableOpacity
+                      onPress={() => handleSend().catch(() => {})}
+                      style={{
+                        marginLeft: 8,
+                        width: CONTROL_H,
+                        height: CONTROL_H,
+                        borderRadius: CONTROL_H / 2,
+                        alignItems: "center",
+                        justifyContent: "center",
+                        backgroundColor: ACCENT,
+                      }}
+                    >
+                      <Ionicons name="send" size={20} color="#ffffff" />
+                    </TouchableOpacity>
+                  ) : (
+                    <TouchableOpacity
+                      onPress={handleStartRecording}
+                      style={{
+                        marginLeft: 8,
+                        width: CONTROL_H,
+                        height: CONTROL_H,
+                        borderRadius: CONTROL_H / 2,
+                        alignItems: "center",
+                        justifyContent: "center",
+                        backgroundColor: ACCENT,
+                      }}
+                    >
+                      <Ionicons name="mic" size={22} color="#ffffff" />
+                    </TouchableOpacity>
+                  )}
+                </>
+              )}
+            </View>
+          </KeyboardAvoidingView>
+        </View>
       </SafeAreaView>
 
       {/* ── INCOMING LOCATION REQUEST MODAL (sa kausap) ────────────────── */}
@@ -2063,9 +2483,9 @@ function ChatPageContent() {
           <View
             style={{
               width: "100%",
+              maxWidth: 420,
               backgroundColor: "#ffffff",
               borderRadius: 28,
-              maxWidth: 400,
               paddingTop: 28,
               paddingBottom: 20,
               paddingHorizontal: 20,
@@ -2146,7 +2566,9 @@ function ChatPageContent() {
                   marginRight: 8,
                 }}
               >
-                <Text style={{ fontSize: 15, fontWeight: "700", color: "#374151" }}>
+                <Text
+                  style={{ fontSize: 15, fontWeight: "700", color: "#374151" }}
+                >
                   No
                 </Text>
               </TouchableOpacity>
@@ -2162,7 +2584,9 @@ function ChatPageContent() {
                   marginLeft: 8,
                 }}
               >
-                <Text style={{ fontSize: 15, fontWeight: "700", color: "#ffffff" }}>
+                <Text
+                  style={{ fontSize: 15, fontWeight: "700", color: "#ffffff" }}
+                >
                   Yes
                 </Text>
               </TouchableOpacity>
@@ -2246,80 +2670,126 @@ function ChatPageContent() {
           </View>
 
           {/* Bottom Send bar */}
-          <View
-            style={{
-              position: "absolute",
-              left: 0,
-              right: 0,
-              bottom: 0,
-              backgroundColor: "#ffffff",
-              borderTopLeftRadius: 24,
-              borderTopRightRadius: 24,
-              paddingTop: 16,
-              paddingHorizontal: 18,
-              paddingBottom: Math.max(insets.bottom, 16),
-              shadowColor: "#000",
-              shadowOpacity: 0.25,
-              shadowRadius: 12,
-              shadowOffset: { width: 0, height: -4 },
-              elevation: 14,
-            }}
-          >
+          <View pointerEvents="box-none" style={sheetWrapStyle}>
             <View
               style={{
-                flexDirection: "row",
-                alignItems: "center",
-                marginBottom: 14,
+                width: "100%",
+                maxWidth: MAX_SHEET_W,
+                backgroundColor: "#ffffff",
+                borderTopLeftRadius: 24,
+                borderTopRightRadius: 24,
+                paddingTop: 16,
+                paddingHorizontal: 18,
+                paddingBottom: Math.max(insets.bottom, 16),
+                shadowColor: "#000",
+                shadowOpacity: 0.25,
+                shadowRadius: 12,
+                shadowOffset: { width: 0, height: -4 },
+                elevation: 14,
               }}
             >
-              <Ionicons name="location" size={20} color={ACCENT} />
-              <Text
-                numberOfLines={1}
+              <View
                 style={{
-                  flex: 1,
-                  marginLeft: 8,
-                  fontSize: 14,
-                  fontWeight: "600",
-                  color: "#111827",
+                  flexDirection: "row",
+                  alignItems: "center",
+                  marginBottom: 14,
                 }}
               >
-                Ipapadala kay {locationRequest?.fromName || friendName || "friend"}
-              </Text>
-            </View>
+                <Ionicons name="location" size={20} color={ACCENT} />
+                <Text
+                  numberOfLines={1}
+                  style={{
+                    flex: 1,
+                    marginLeft: 8,
+                    fontSize: 14,
+                    fontWeight: "600",
+                    color: "#111827",
+                  }}
+                >
+                  Ipapadala kay{" "}
+                  {locationRequest?.fromName || friendName || "friend"}
+                </Text>
+              </View>
 
-            <TouchableOpacity
-              onPress={handleSendLocation}
-              disabled={!myCoords || sendingLocation}
-              activeOpacity={0.85}
-              style={{
-                flexDirection: "row",
-                alignItems: "center",
-                justifyContent: "center",
-                paddingVertical: 15,
-                borderRadius: 16,
-                backgroundColor: ACCENT,
-                opacity: !myCoords || sendingLocation ? 0.5 : 1,
-              }}
-            >
-              {sendingLocation ? (
-                <ActivityIndicator size="small" color="#ffffff" />
-              ) : (
-                <>
-                  <Ionicons name="send" size={18} color="#ffffff" />
-                  <Text
-                    style={{
-                      color: "#ffffff",
-                      fontSize: 16,
-                      fontWeight: "800",
-                      marginLeft: 8,
-                    }}
-                  >
-                    Send
-                  </Text>
-                </>
-              )}
-            </TouchableOpacity>
+              <TouchableOpacity
+                onPress={handleSendLocation}
+                disabled={!myCoords || sendingLocation}
+                activeOpacity={0.85}
+                style={{
+                  flexDirection: "row",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  paddingVertical: 15,
+                  borderRadius: 16,
+                  backgroundColor: ACCENT,
+                  opacity: !myCoords || sendingLocation ? 0.5 : 1,
+                }}
+              >
+                {sendingLocation ? (
+                  <ActivityIndicator size="small" color="#ffffff" />
+                ) : (
+                  <>
+                    <Ionicons name="send" size={18} color="#ffffff" />
+                    <Text
+                      style={{
+                        color: "#ffffff",
+                        fontSize: 16,
+                        fontWeight: "800",
+                        marginLeft: 8,
+                      }}
+                    >
+                      Send
+                    </Text>
+                  </>
+                )}
+              </TouchableOpacity>
+            </View>
           </View>
+        </View>
+      </Modal>
+
+      {/* ── VIEW SENT / RECEIVED IMAGE (full-screen) ─────────────────────── */}
+      <Modal
+        visible={!!viewImage}
+        transparent={false}
+        animationType="fade"
+        onRequestClose={() => setViewImage(null)}
+        statusBarTranslucent
+      >
+        <View
+          style={{
+            flex: 1,
+            backgroundColor: "#000000",
+            alignItems: "center",
+            justifyContent: "center",
+          }}
+        >
+          {viewImage ? (
+            <Image
+              source={{ uri: viewImage }}
+              style={{ width: "100%", height: "100%" }}
+              resizeMode="contain"
+            />
+          ) : null}
+
+          <TouchableOpacity
+            onPress={() => setViewImage(null)}
+            activeOpacity={0.8}
+            style={{
+              position: "absolute",
+              top: Math.max(insets.top, 14) + 8,
+              left: 16,
+              width: 44,
+              height: 44,
+              borderRadius: 22,
+              backgroundColor: "rgba(0,0,0,0.65)",
+              alignItems: "center",
+              justifyContent: "center",
+              zIndex: 10,
+            }}
+          >
+            <Ionicons name="close" size={26} color="#ffffff" />
+          </TouchableOpacity>
         </View>
       </Modal>
 
@@ -2367,50 +2837,50 @@ function ChatPageContent() {
             </TouchableOpacity>
           </View>
 
-          <View
-            style={{
-              position: "absolute",
-              left: 0,
-              right: 0,
-              bottom: 0,
-              backgroundColor: "#ffffff",
-              borderTopLeftRadius: 24,
-              borderTopRightRadius: 24,
-              paddingTop: 16,
-              paddingHorizontal: 18,
-              paddingBottom: Math.max(insets.bottom, 16),
-            }}
-          >
-            <TouchableOpacity
-              onPress={() => {
-                if (viewLocation) {
-                  Linking.openURL(mapsLink(viewLocation)).catch(() =>
-                    Alert.alert("Error", "Hindi mabuksan ang Maps.")
-                  );
-                }
-              }}
-              activeOpacity={0.85}
+          <View pointerEvents="box-none" style={sheetWrapStyle}>
+            <View
               style={{
-                flexDirection: "row",
-                alignItems: "center",
-                justifyContent: "center",
-                paddingVertical: 15,
-                borderRadius: 16,
-                backgroundColor: ACCENT,
+                width: "100%",
+                maxWidth: MAX_SHEET_W,
+                backgroundColor: "#ffffff",
+                borderTopLeftRadius: 24,
+                borderTopRightRadius: 24,
+                paddingTop: 16,
+                paddingHorizontal: 18,
+                paddingBottom: Math.max(insets.bottom, 16),
               }}
             >
-              <Ionicons name="navigate" size={18} color="#ffffff" />
-              <Text
+              <TouchableOpacity
+                onPress={() => {
+                  if (viewLocation) {
+                    Linking.openURL(mapsLink(viewLocation)).catch(() =>
+                      notify("Error", "Hindi mabuksan ang Maps.")
+                    );
+                  }
+                }}
+                activeOpacity={0.85}
                 style={{
-                  color: "#ffffff",
-                  fontSize: 16,
-                  fontWeight: "800",
-                  marginLeft: 8,
+                  flexDirection: "row",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  paddingVertical: 15,
+                  borderRadius: 16,
+                  backgroundColor: ACCENT,
                 }}
               >
-                Open in Maps
-              </Text>
-            </TouchableOpacity>
+                <Ionicons name="navigate" size={18} color="#ffffff" />
+                <Text
+                  style={{
+                    color: "#ffffff",
+                    fontSize: 16,
+                    fontWeight: "800",
+                    marginLeft: 8,
+                  }}
+                >
+                  Open in Maps
+                </Text>
+              </TouchableOpacity>
+            </View>
           </View>
         </View>
       </Modal>
@@ -2455,6 +2925,7 @@ function ChatPageContent() {
                 numberOfLines={4}
                 style={{
                   fontSize: 15,
+                  lineHeight: 21,
                   color: targetIsMe ? "#ffffff" : "#111827",
                 }}
               >
@@ -2510,161 +2981,149 @@ function ChatPageContent() {
           </View>
 
           {/* Bottom Nav Bar: Reply, Copy, Pin, Delete Message */}
-          <Pressable
-            onPress={() => {}}
-            style={{
-              position: "absolute",
-              left: 0,
-              right: 0,
-              bottom: 0,
-              backgroundColor: "#ffffff",
-              borderTopLeftRadius: 22,
-              borderTopRightRadius: 22,
-              paddingTop: 14,
-              paddingHorizontal: 12,
-              paddingBottom: Math.max(insets.bottom, 14),
-              flexDirection: "row",
-              justifyContent: "space-around",
-              alignItems: "center",
-              shadowColor: "#000",
-              shadowOpacity: 0.25,
-              shadowRadius: 12,
-              shadowOffset: { width: 0, height: -4 },
-              elevation: 14,
-            }}
-          >
-            {/* Reply */}
-            <TouchableOpacity
-              onPress={handleReplyAction}
-              activeOpacity={0.7}
-              style={{ alignItems: "center", paddingHorizontal: 12, paddingVertical: 4 }}
-            >
-              <Ionicons name="arrow-undo-outline" size={24} color="#111827" />
-              <Text
-                style={{
-                  fontSize: 12,
-                  fontWeight: "600",
-                  color: "#111827",
-                  marginTop: 4,
-                }}
-              >
-                Reply
-              </Text>
-            </TouchableOpacity>
-
-            {/* Copy */}
-            <TouchableOpacity
-              onPress={handleCopyAction}
-              activeOpacity={0.7}
-              style={{ alignItems: "center", paddingHorizontal: 12, paddingVertical: 4 }}
-            >
-              <Ionicons name="copy-outline" size={24} color="#111827" />
-              <Text
-                style={{
-                  fontSize: 12,
-                  fontWeight: "600",
-                  color: "#111827",
-                  marginTop: 4,
-                }}
-              >
-                Copy
-              </Text>
-            </TouchableOpacity>
-
-            {/* Pin / Unpin */}
-            <TouchableOpacity
-              onPress={handlePinAction}
-              activeOpacity={0.7}
-              style={{ alignItems: "center", paddingHorizontal: 12, paddingVertical: 4 }}
-            >
-              <Ionicons
-                name={targetIsPinned ? "pin" : "pin-outline"}
-                size={24}
-                color={targetIsPinned ? ACCENT : "#111827"}
-              />
-              <Text
-                style={{
-                  fontSize: 12,
-                  fontWeight: "600",
-                  color: targetIsPinned ? ACCENT : "#111827",
-                  marginTop: 4,
-                }}
-              >
-                {targetIsPinned ? "Unpin" : "Pin"}
-              </Text>
-            </TouchableOpacity>
-
-            {/* Delete / Unsend */}
-            <TouchableOpacity
-              onPress={handleDeleteAction}
-              activeOpacity={0.7}
+          <View pointerEvents="box-none" style={sheetWrapStyle}>
+            <Pressable
+              onPress={() => {}}
               style={{
-                alignItems: "center",
+                width: "100%",
+                maxWidth: MAX_SHEET_W,
+                backgroundColor: "#ffffff",
+                borderTopLeftRadius: 22,
+                borderTopRightRadius: 22,
+                paddingTop: 14,
                 paddingHorizontal: 12,
-                paddingVertical: 4,
-                opacity: targetIsMe ? 1 : 0.45,
+                paddingBottom: Math.max(insets.bottom, 14),
+                flexDirection: "row",
+                justifyContent: "space-around",
+                alignItems: "center",
+                shadowColor: "#000",
+                shadowOpacity: 0.25,
+                shadowRadius: 12,
+                shadowOffset: { width: 0, height: -4 },
+                elevation: 14,
               }}
             >
-              <Ionicons name="trash-outline" size={24} color={ACCENT} />
-              <Text
+              {/* Reply */}
+              <TouchableOpacity
+                onPress={handleReplyAction}
+                activeOpacity={0.7}
                 style={{
-                  fontSize: 12,
-                  fontWeight: "600",
-                  color: ACCENT,
-                  marginTop: 4,
+                  alignItems: "center",
+                  paddingHorizontal: 12,
+                  paddingVertical: 4,
                 }}
               >
-                Delete
-              </Text>
-            </TouchableOpacity>
-          </Pressable>
+                <Ionicons name="arrow-undo-outline" size={24} color="#111827" />
+                <Text
+                  style={{
+                    fontSize: 12,
+                    fontWeight: "600",
+                    color: "#111827",
+                    marginTop: 4,
+                  }}
+                >
+                  Reply
+                </Text>
+              </TouchableOpacity>
+
+              {/* Copy */}
+              <TouchableOpacity
+                onPress={handleCopyAction}
+                activeOpacity={0.7}
+                style={{
+                  alignItems: "center",
+                  paddingHorizontal: 12,
+                  paddingVertical: 4,
+                }}
+              >
+                <Ionicons name="copy-outline" size={24} color="#111827" />
+                <Text
+                  style={{
+                    fontSize: 12,
+                    fontWeight: "600",
+                    color: "#111827",
+                    marginTop: 4,
+                  }}
+                >
+                  Copy
+                </Text>
+              </TouchableOpacity>
+
+              {/* Pin / Unpin */}
+              <TouchableOpacity
+                onPress={handlePinAction}
+                activeOpacity={0.7}
+                style={{
+                  alignItems: "center",
+                  paddingHorizontal: 12,
+                  paddingVertical: 4,
+                }}
+              >
+                <Ionicons
+                  name={targetIsPinned ? "pin" : "pin-outline"}
+                  size={24}
+                  color={targetIsPinned ? ACCENT : "#111827"}
+                />
+                <Text
+                  style={{
+                    fontSize: 12,
+                    fontWeight: "600",
+                    color: targetIsPinned ? ACCENT : "#111827",
+                    marginTop: 4,
+                  }}
+                >
+                  {targetIsPinned ? "Unpin" : "Pin"}
+                </Text>
+              </TouchableOpacity>
+
+              {/* Delete / Unsend */}
+              <TouchableOpacity
+                onPress={handleDeleteAction}
+                activeOpacity={0.7}
+                style={{
+                  alignItems: "center",
+                  paddingHorizontal: 12,
+                  paddingVertical: 4,
+                  opacity: targetIsMe ? 1 : 0.45,
+                }}
+              >
+                <Ionicons name="trash-outline" size={24} color={ACCENT} />
+                <Text
+                  style={{
+                    fontSize: 12,
+                    fontWeight: "600",
+                    color: ACCENT,
+                    marginTop: 4,
+                  }}
+                >
+                  Delete
+                </Text>
+              </TouchableOpacity>
+            </Pressable>
+          </View>
         </Pressable>
       </Modal>
     </ImageBackground>
   );
 }
 
-// Mobile: full screen. Website: nakagitnang chat panel
-const ResponsiveShell = ({ children }: { children: React.ReactNode }) => {
-  const { width } = useWindowDimensions();
-  const wide = Platform.OS === "web" && width >= 768;
-
-  return (
-    <View style={{ flex: 1, backgroundColor: "#0b0f19", alignItems: "center", paddingVertical: wide ? 20 : 0 }}>
-      <View
-        style={{
-          flex: 1,
-          width: "100%",
-          maxWidth: wide ? 760 : undefined,
-          borderRadius: wide ? 28 : 0,
-          borderWidth: wide ? 1 : 0,
-          borderColor: "rgba(255,255,255,0.14)",
-          overflow: "hidden",
-          shadowColor: "#000",
-          shadowOpacity: wide ? 0.5 : 0,
-          shadowRadius: 30,
-        }}
-      >
-        {children}
-      </View>
-    </View>
-  );
-};
-
 export default function ChatPage() {
   const isClient = useIsClient();
 
   if (Platform.OS === "web" && !isClient) {
     return (
-      <SafeAreaView style={{ flex: 1, backgroundColor: "#111827", justifyContent: "center", alignItems: "center" }}>
+      <SafeAreaView
+        style={{
+          flex: 1,
+          backgroundColor: "#111827",
+          justifyContent: "center",
+          alignItems: "center",
+        }}
+      >
         <ActivityIndicator size="large" color="#ffffff" />
       </SafeAreaView>
     );
   }
 
-  return (
-    <ResponsiveShell>
-      <ChatPageContent />
-    </ResponsiveShell>
-  );
+  return <ChatPageContent />;
 }

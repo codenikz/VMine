@@ -2,10 +2,11 @@ import React, { useEffect, useState, useRef, useMemo } from "react";
 import {
   View, Text, Image, TouchableOpacity, TextInput, FlatList, ScrollView, ActivityIndicator,
   RefreshControl, Modal, Animated, Alert, StatusBar, AppState,
-  KeyboardAvoidingView, Keyboard, Platform,
+  KeyboardAvoidingView, Keyboard, Platform, Easing,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
+import { createAudioPlayer, setAudioModeAsync, AudioPlayer } from "expo-audio";
 import { auth, database, storage } from "../../firebase/firebase";
 import {
   ref, onValue, remove, update, set, push, query, limitToLast, onDisconnect, serverTimestamp,
@@ -24,6 +25,9 @@ import { router } from "expo-router";
    stories/{ownerUid}/{storyId}/reactions/{viewerUid} = "❤️"
    Every reply/reaction is ALSO sent as a normal chat message with an extra
    `storyReply` field so it shows up in the conversation.
+
+   ── MUSIC (users/{uid}/music) ───────────────────────────────────────────────
+   { id, title, artist, artwork, audioUrl, startSec, durationSec, selectedAt }
 ──────────────────────────────────────────────────────────────────────────── */
 const CHATS_PATH = "chats";
 const MESSAGES_KEY = "messages";
@@ -37,6 +41,7 @@ type UserStatus = "online" | "idle" | "busy" | "invisible";
 type Friend = {
   uid: string; name: string; profileImage?: string;
   status: UserStatus; offline: boolean; lastSeen: number;
+  note?: string; music?: any;
 };
 
 type Conversation = {
@@ -77,6 +82,15 @@ type Story = {
 };
 
 type MapPin = { uid: string; name: string; image?: string };
+
+type DiscOwner = {
+  uid: string;
+  name: string;
+  image?: string;
+  note?: string;
+  music?: any;
+  isMe?: boolean;
+};
 
 const FILTER_OVERLAYS: Record<string, string> = {
   normal: "transparent",
@@ -124,6 +138,22 @@ const formatStoryTime = (createdAt: number, expiresAt: number): string => {
   return `${elapsedStr} • ⏳ ${remainingHours}h left`;
 };
 
+// Notes are visible only until noteExpiresAt. Timestamps are stored in milliseconds.
+const getActiveNote = (userData: any): string => {
+  const note = typeof userData?.note === "string" ? userData.note.trim() : "";
+  const expiresAt = Number(userData?.noteExpiresAt || 0);
+  return note && expiresAt > Date.now() ? note : "";
+};
+
+const getMusicDetails = (userData: any): { title: string; artist: string } | null => {
+  const music = userData?.music;
+  if (!music || typeof music !== "object" || !music.title) return null;
+  return {
+    title: String(music.title),
+    artist: music.artist ? String(music.artist) : "",
+  };
+};
+
 // "5m", "3h", "2d"
 const formatOfflineDuration = (lastSeen: number): string => {
   if (!lastSeen) return "Off";
@@ -139,6 +169,11 @@ const getPresence = (u: any): { offline: boolean; lastSeen: number } => {
   const offline = status === "invisible" || u?.isOnline === false;
   const raw = u?.lastSeen;
   return { offline, lastSeen: typeof raw === "number" ? raw : 0 };
+};
+
+const fmtClock = (s: number) => {
+  const total = Math.max(0, Math.floor(s));
+  return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, "0")}`;
 };
 
 const normalizeMessage = (id: string, m: any, myUid: string) => {
@@ -230,6 +265,569 @@ const OfflineBadge = ({ lastSeen }: { lastSeen: number }) => (
   </View>
 );
 
+// ── Note + Music badge: nakadikit sa taas ng avatar (Messenger-style) ────────
+// Ang bubble ay nag-o-overlap sa avatar ng BADGE_OVERLAP px.
+const BADGE_SLOT_HEIGHT = 50;
+const BADGE_OVERLAP = 16;
+const BADGE_NET_HEIGHT = BADGE_SLOT_HEIGHT - BADGE_OVERLAP; // layout space na kinukuha ng badge
+
+const MusicNoteBadge = ({
+  note,
+  title,
+  onPress,
+  placeholder = false,
+}: {
+  note?: string;
+  title?: string;
+  onPress: () => void;
+  placeholder?: boolean; // "+ Note" para sa sarili kapag wala pang laman
+}) => {
+  const hasNote = !!note;
+  const hasMusic = !!title;
+
+  // Walang ipapakita → spacer lang para pantay ang lahat ng avatar
+  if (!hasNote && !hasMusic && !placeholder) {
+    return <View style={{ height: BADGE_NET_HEIGHT }} />;
+  }
+
+  // "+ Note" bubble (sarili lang, kapag wala pang note/music)
+  if (!hasNote && !hasMusic && placeholder) {
+    return (
+      <View
+        pointerEvents="box-none"
+        style={{
+          height: BADGE_SLOT_HEIGHT,
+          width: 88,
+          alignItems: "center",
+          justifyContent: "flex-end",
+          marginBottom: -BADGE_OVERLAP,
+          zIndex: 20,
+          elevation: 20,
+        }}
+      >
+        <TouchableOpacity
+          activeOpacity={0.85}
+          onPress={onPress}
+          style={{
+            flexDirection: "row",
+            alignItems: "center",
+            paddingHorizontal: 10,
+            paddingVertical: 5,
+            borderRadius: 14,
+            backgroundColor: "#ffffff",
+            borderWidth: 1.5,
+            borderColor: "#fda4af",
+            borderStyle: "dashed",
+            marginBottom: 2,
+          }}
+        >
+          <Ionicons name="add" size={12} color="#e11d48" />
+          <Text style={{ color: "#e11d48", fontSize: 10, fontWeight: "800", marginLeft: 2 }}>
+            Note
+          </Text>
+        </TouchableOpacity>
+        <View
+          pointerEvents="none"
+          style={{
+            position: "absolute",
+            bottom: -2,
+            left: 30,
+            width: 7,
+            height: 7,
+            borderRadius: 4,
+            backgroundColor: "#ffffff",
+            borderWidth: 1.5,
+            borderColor: "#fda4af",
+          }}
+        />
+      </View>
+    );
+  }
+
+  return (
+    <View
+      pointerEvents="box-none"
+      style={{
+        height: BADGE_SLOT_HEIGHT,
+        width: 88,
+        alignItems: "center",
+        justifyContent: "flex-end",
+        marginBottom: -BADGE_OVERLAP, // humihila pababa → dumidikit/nag-o-overlap sa avatar
+        zIndex: 20,
+        elevation: 20,
+      }}
+    >
+      <TouchableOpacity
+        activeOpacity={0.88}
+        onPress={onPress}
+        style={{
+          minWidth: 52,
+          maxWidth: 88,
+          borderRadius: 16,
+          backgroundColor: "#ffffff",
+          borderWidth: 1.5,
+          borderColor: "#fecdd3",
+          overflow: "hidden",
+          shadowColor: "#be123c",
+          shadowOpacity: 0.22,
+          shadowRadius: 6,
+          shadowOffset: { width: 0, height: 3 },
+          elevation: 6,
+        }}
+      >
+        {hasNote ? (
+          <View style={{ paddingHorizontal: 8, paddingTop: 5, paddingBottom: hasMusic ? 4 : 5 }}>
+            <Text
+              numberOfLines={hasMusic ? 1 : 2}
+              style={{
+                color: "#9f1239",
+                fontSize: 10,
+                lineHeight: 12,
+                fontWeight: "800",
+                textAlign: "center",
+              }}
+            >
+              {note}
+            </Text>
+          </View>
+        ) : null}
+
+        {hasMusic ? (
+          <View
+            style={{
+              flexDirection: "row",
+              alignItems: "center",
+              justifyContent: "center",
+              paddingHorizontal: 7,
+              paddingVertical: 4,
+              backgroundColor: "#f5f3ff",
+              borderTopWidth: hasNote ? 1 : 0,
+              borderTopColor: "#ede9fe",
+            }}
+          >
+            <View
+              style={{
+                width: 14,
+                height: 14,
+                borderRadius: 7,
+                backgroundColor: "#7c3aed",
+                alignItems: "center",
+                justifyContent: "center",
+                marginRight: 4,
+              }}
+            >
+              <Ionicons name="musical-note" size={8} color="white" />
+            </View>
+            <Text
+              numberOfLines={1}
+              style={{ color: "#6d28d9", fontSize: 9, fontWeight: "800", flexShrink: 1, maxWidth: 56 }}
+            >
+              {title}
+            </Text>
+          </View>
+        ) : null}
+      </TouchableOpacity>
+
+      {/* thought-bubble tail na dumidikit sa avatar */}
+      <View
+        pointerEvents="none"
+        style={{
+          position: "absolute",
+          bottom: -3,
+          left: 30,
+          width: 9,
+          height: 9,
+          borderRadius: 5,
+          backgroundColor: "#ffffff",
+          borderWidth: 1.5,
+          borderColor: "#fecdd3",
+        }}
+      />
+    </View>
+  );
+};
+
+// ── Spinning Disc Player Modal ───────────────────────────────────────────────
+const DISC_SIZE = 270;
+const LABEL_SIZE = 150;
+
+const DiscPlayerModal = ({
+  owner,
+  onClose,
+}: {
+  owner: DiscOwner | null;
+  onClose: () => void;
+}) => {
+  const visible = !!owner;
+  const music = owner?.music;
+  const audioUrl: string = music?.audioUrl || "";
+  const start = Number(music?.startSec || 0);
+  const dur = Number(music?.durationSec || 20) || 20;
+
+  const [spin] = useState(() => new Animated.Value(0));
+  const [playing, setPlaying] = useState(false);
+  const [elapsed, setElapsed] = useState(0);
+
+  const playerRef = useRef<AudioPlayer | null>(null);
+  const spinning = useRef(false);
+  const spinVal = useRef(0);
+
+  // ----- vinyl rotation (keeps its angle when paused) -----
+  const runSpin = () => {
+    spinning.current = true;
+    const remaining = 1 - spinVal.current;
+    Animated.timing(spin, {
+      toValue: 1,
+      duration: Math.max(60, 7000 * remaining),
+      easing: Easing.linear,
+      useNativeDriver: true,
+    }).start(({ finished }) => {
+      if (finished && spinning.current) {
+        spin.setValue(0);
+        spinVal.current = 0;
+        runSpin();
+      }
+    });
+  };
+
+  const stopSpin = () => {
+    spinning.current = false;
+    spin.stopAnimation((v) => {
+      spinVal.current = v;
+    });
+  };
+
+  useEffect(() => {
+    if (visible && playing) runSpin();
+    else stopSpin();
+    return () => {
+      spinning.current = false;
+    };
+  }, [playing, visible]);
+
+  // ----- audio: play only the saved clip, loop it -----
+  useEffect(() => {
+    if (!visible || !audioUrl) return;
+
+    let cancelled = false;
+    let looping = false;
+    let player: AudioPlayer | null = null;
+    let sub: any = null;
+
+    setAudioModeAsync({ playsInSilentMode: true }).catch(() => {});
+
+    try {
+      player = createAudioPlayer({ uri: audioUrl });
+      playerRef.current = player;
+      let ready = start <= 0;
+
+      const begin = () => {
+        if (cancelled || !player) return;
+        player.play();
+        setPlaying(true);
+      };
+
+      sub = player.addListener("playbackStatusUpdate", (status: any) => {
+        if (cancelled || !player) return;
+
+        if (!ready && status.isLoaded) {
+          ready = true;
+          Promise.resolve(player.seekTo(start))
+            .catch(() => {})
+            .finally(begin);
+          return;
+        }
+        if (!ready) return;
+
+        const t = Number(status.currentTime || 0);
+        setElapsed(Math.min(dur, Math.max(0, t - start)));
+
+        if ((status.didJustFinish || t >= start + dur) && !looping) {
+          looping = true;
+          Promise.resolve(player.seekTo(start))
+            .catch(() => {})
+            .finally(() => {
+              if (!cancelled && player) player.play();
+              looping = false;
+            });
+        }
+      });
+
+      if (start <= 0) begin();
+    } catch (error) {
+      console.error("Disc playback error:", error);
+    }
+
+    return () => {
+      cancelled = true;
+      try {
+        sub?.remove?.();
+        player?.pause();
+        player?.remove();
+      } catch {}
+      playerRef.current = null;
+      setPlaying(false);
+      setElapsed(0);
+    };
+  }, [visible, audioUrl, start, dur]);
+
+  // Reset the disc angle every time it opens
+  useEffect(() => {
+    if (visible) {
+      spin.setValue(0);
+      spinVal.current = 0;
+    }
+  }, [visible, spin]);
+
+  const togglePlay = () => {
+    const p = playerRef.current;
+    if (!p) return;
+    try {
+      if (playing) {
+        p.pause();
+        setPlaying(false);
+      } else {
+        p.play();
+        setPlaying(true);
+      }
+    } catch {}
+  };
+
+  const rotate = spin.interpolate({ inputRange: [0, 1], outputRange: ["0deg", "360deg"] });
+  const progress = Math.min(1, Math.max(0, elapsed / dur));
+  const hasMusic = !!music?.title;
+  const firstName = (owner?.name || "").split(" ")[0] || "User";
+
+  return (
+    <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose}>
+      <StatusBar barStyle="light-content" />
+      <View style={{ flex: 1, backgroundColor: "#0b0f1a" }}>
+        {/* blurred profile backdrop */}
+        {owner?.image ? (
+          <Image
+            source={{ uri: owner.image }}
+            blurRadius={35}
+            resizeMode="cover"
+            style={{ position: "absolute", top: 0, left: 0, right: 0, bottom: 0, opacity: 0.4 }}
+          />
+        ) : null}
+        <View
+          style={{
+            position: "absolute", top: 0, left: 0, right: 0, bottom: 0,
+            backgroundColor: "rgba(5, 8, 20, 0.62)",
+          }}
+        />
+
+        <SafeAreaView style={{ flex: 1 }}>
+          {/* header */}
+          <View className="flex-row items-center justify-between px-5 pt-2">
+            <View className="flex-row items-center">
+              <Ionicons name="musical-notes" size={18} color="#fca5a5" />
+              <Text className="text-white font-extrabold text-base ml-2">
+                {owner?.isMe ? "Your Vibe" : `${firstName}'s Vibe`}
+              </Text>
+            </View>
+            <TouchableOpacity
+              onPress={onClose}
+              className="w-9 h-9 rounded-full bg-white/15 items-center justify-center"
+            >
+              <Ionicons name="close" size={22} color="white" />
+            </TouchableOpacity>
+          </View>
+
+          <View style={{ flex: 1, alignItems: "center", justifyContent: "center", paddingHorizontal: 24 }}>
+            {/* note bubble */}
+            {owner?.note ? (
+              <View style={{ alignItems: "center", marginBottom: 22, maxWidth: 300 }}>
+                <View
+                  style={{
+                    backgroundColor: "#fff1f2",
+                    borderWidth: 1,
+                    borderColor: "#fda4af",
+                    borderRadius: 20,
+                    paddingHorizontal: 16,
+                    paddingVertical: 10,
+                  }}
+                >
+                  <Text
+                    style={{ color: "#9f1239", fontSize: 10, fontWeight: "800", letterSpacing: 1, marginBottom: 2, textAlign: "center" }}
+                  >
+                    NOTE
+                  </Text>
+                  <Text style={{ color: "#881337", fontSize: 15, fontWeight: "700", textAlign: "center" }}>
+                    {owner.note}
+                  </Text>
+                </View>
+                <View
+                  style={{
+                    width: 12,
+                    height: 12,
+                    marginTop: -6,
+                    backgroundColor: "#fff1f2",
+                    borderRightWidth: 1,
+                    borderBottomWidth: 1,
+                    borderColor: "#fda4af",
+                    transform: [{ rotate: "45deg" }],
+                  }}
+                />
+              </View>
+            ) : null}
+
+            {/* spinning disc */}
+            <View
+              style={{
+                shadowColor: "#000",
+                shadowOpacity: 0.6,
+                shadowRadius: 24,
+                shadowOffset: { width: 0, height: 14 },
+                elevation: 18,
+              }}
+            >
+              <Animated.View
+                style={{
+                  width: DISC_SIZE,
+                  height: DISC_SIZE,
+                  borderRadius: DISC_SIZE / 2,
+                  backgroundColor: "#0a0a0a",
+                  borderWidth: 3,
+                  borderColor: "#1f2937",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  transform: [{ rotate }],
+                }}
+              >
+                {/* vinyl grooves */}
+                {[0, 1, 2, 3, 4, 5].map((i) => {
+                  const s = DISC_SIZE - 14 - i * 20;
+                  return (
+                    <View
+                      key={i}
+                      style={{
+                        position: "absolute",
+                        width: s,
+                        height: s,
+                        borderRadius: s / 2,
+                        borderWidth: 1,
+                        borderColor: i % 2 === 0 ? "rgba(255,255,255,0.09)" : "rgba(255,255,255,0.04)",
+                      }}
+                    />
+                  );
+                })}
+
+                {/* light reflection (makes the rotation visible) */}
+                <View
+                  style={{
+                    position: "absolute",
+                    top: 18,
+                    left: 40,
+                    width: 70,
+                    height: 8,
+                    borderRadius: 4,
+                    backgroundColor: "rgba(255,255,255,0.10)",
+                    transform: [{ rotate: "-35deg" }],
+                  }}
+                />
+
+                {/* profile picture label */}
+                <View
+                  style={{
+                    width: LABEL_SIZE,
+                    height: LABEL_SIZE,
+                    borderRadius: LABEL_SIZE / 2,
+                    borderWidth: 5,
+                    borderColor: "#dc2626",
+                    overflow: "hidden",
+                    backgroundColor: "#374151",
+                    alignItems: "center",
+                    justifyContent: "center",
+                  }}
+                >
+                  {owner?.image ? (
+                    <Image source={{ uri: owner.image }} style={{ width: "100%", height: "100%" }} resizeMode="cover" />
+                  ) : (
+                    <Ionicons name="person" size={64} color="#9ca3af" />
+                  )}
+                </View>
+
+                {/* center hole */}
+                <View
+                  style={{
+                    position: "absolute",
+                    width: 22,
+                    height: 22,
+                    borderRadius: 11,
+                    backgroundColor: "#0b0f1a",
+                    borderWidth: 3,
+                    borderColor: "rgba(255,255,255,0.85)",
+                  }}
+                />
+              </Animated.View>
+            </View>
+
+            {/* song info */}
+            <View style={{ alignItems: "center", marginTop: 28, width: "100%" }}>
+              {hasMusic ? (
+                <>
+                  <Text className="text-white text-xl font-extrabold text-center" numberOfLines={2}>
+                    {music.title}
+                  </Text>
+                  <Text className="text-white/70 text-sm font-semibold mt-1 text-center" numberOfLines={1}>
+                    {music.artist || "Unknown artist"}
+                  </Text>
+
+                  {/* progress */}
+                  <View style={{ width: "100%", marginTop: 18 }}>
+                    <View style={{ height: 4, borderRadius: 2, backgroundColor: "rgba(255,255,255,0.2)", overflow: "hidden" }}>
+                      <View
+                        style={{
+                          width: `${progress * 100}%`,
+                          height: "100%",
+                          backgroundColor: "#ef4444",
+                        }}
+                      />
+                    </View>
+                    <View className="flex-row justify-between mt-1.5">
+                      <Text style={{ color: "rgba(255,255,255,0.6)", fontSize: 11, fontWeight: "600" }}>
+                        {fmtClock(elapsed)}
+                      </Text>
+                      <Text style={{ color: "rgba(255,255,255,0.6)", fontSize: 11, fontWeight: "600" }}>
+                        {fmtClock(dur)}
+                      </Text>
+                    </View>
+                  </View>
+
+                  {/* play / pause */}
+                  <TouchableOpacity
+                    onPress={togglePlay}
+                    activeOpacity={0.85}
+                    style={{
+                      marginTop: 14,
+                      width: 66,
+                      height: 66,
+                      borderRadius: 33,
+                      backgroundColor: "#dc2626",
+                      alignItems: "center",
+                      justifyContent: "center",
+                      borderWidth: 2,
+                      borderColor: "rgba(255,255,255,0.35)",
+                    }}
+                  >
+                    <Ionicons name={playing ? "pause" : "play"} size={30} color="white" style={{ marginLeft: playing ? 0 : 3 }} />
+                  </TouchableOpacity>
+                </>
+              ) : (
+                <Text className="text-white/70 text-sm font-semibold text-center">
+                  No music selected yet.
+                </Text>
+              )}
+            </View>
+          </View>
+        </SafeAreaView>
+      </View>
+    </Modal>
+  );
+};
+
 // ── Map Card (square, same size/style as the story squares) ──────────────────
 // Mini map design: green park, blue water, white roads, and friend avatars pinned on it
 const AVATAR_SLOTS = [
@@ -244,6 +842,8 @@ const MapPreviewCard = ({ pins, onPress }: { pins: MapPin[]; onPress: () => void
 
   return (
     <View className="mr-3.5 items-center">
+      {/* kasing-taas ng space ng note badge para pantay lahat */}
+      <View style={{ height: BADGE_NET_HEIGHT }} />
       <TouchableOpacity activeOpacity={0.8} onPress={onPress} className="relative">
         <View
           className="w-[68px] h-[68px] rounded-[22px] p-0.5 shadow-sm shadow-gray-200"
@@ -475,6 +1075,9 @@ const Message = () => {
   const [chatInfos, setChatInfos] = useState<Record<string, ChatInfo>>({});
   const [tick, setTick] = useState(0);
 
+  // Disc player (music + note)
+  const [discOwner, setDiscOwner] = useState<DiscOwner | null>(null);
+
   // Stories
   const [storiesByUserId, setStoriesByUserId] = useState<Record<string, Story[]>>({});
   const [activeStoryGroup, setActiveStoryGroup] = useState<Story[] | null>(null);
@@ -526,6 +1129,20 @@ const Message = () => {
     const t = setInterval(() => setTick((v) => v + 1), 60000);
     return () => clearInterval(t);
   }, []);
+
+  // Remove this user's expired note from Firebase. Other users' expired notes
+  // are hidden locally and are cleaned up by their own app when they open it.
+  useEffect(() => {
+    if (!currentUser || !currentUserData?.note) return;
+    const expiresAt = Number(currentUserData?.noteExpiresAt || 0);
+    if (expiresAt > 0 && expiresAt <= Date.now()) {
+      remove(ref(database, `users/${currentUser.uid}/note`)).catch((err) =>
+        console.warn("Could not clear expired note:", err)
+      );
+      remove(ref(database, `users/${currentUser.uid}/noteCreatedAt`)).catch(() => {});
+      remove(ref(database, `users/${currentUser.uid}/noteExpiresAt`)).catch(() => {});
+    }
+  }, [currentUser, currentUserData?.note, currentUserData?.noteExpiresAt]);
 
   // ── Current user, friends list, stories ────────────────────────────────────
   useEffect(() => {
@@ -649,6 +1266,7 @@ const Message = () => {
       return {
         uid, name: constructName(u), profileImage: u?.profileImage || "",
         status: (u?.status || "online") as UserStatus, offline, lastSeen,
+        note: getActiveNote(u), music: u?.music || null,
       };
     });
   }, [friendUids, friendUsers, tick]);
@@ -958,6 +1576,8 @@ const Message = () => {
 
   const myStatus: UserStatus = currentUserData?.status || "online";
   const myStories: Story[] = currentUser ? storiesByUserId[currentUser.uid] || [] : [];
+  const myNote = getActiveNote(currentUserData);
+  const myMusic = getMusicDetails(currentUserData);
   const currentViewedStory = activeStoryGroup ? activeStoryGroup[currentStoryIndex] : null;
 
   // Live version of the story (so new replies/reactions appear instantly)
@@ -1062,6 +1682,9 @@ const Message = () => {
           </View>
         </TouchableOpacity>
       </Modal>
+
+      {/* ── DISC PLAYER (profile spinning like a vinyl + music + note) ── */}
+      <DiscPlayerModal owner={discOwner} onClose={() => setDiscOwner(null)} />
 
       {/* ── STORY VIEWER (MY DAY) ── */}
       {activeStoryGroup && currentViewedStory && liveStory && (
@@ -1627,7 +2250,7 @@ const Message = () => {
             {/* ACTIVE FRIENDS */}
             {!searchText && (
               <View className="py-2 mb-2">
-                <View className="px-5 mb-3">
+                <View className="px-5 mb-1">
                   <Text className="text-[15px] font-extrabold text-gray-900">Active Friends</Text>
                 </View>
 
@@ -1640,15 +2263,41 @@ const Message = () => {
                   keyExtractor={(item: any) => item.uid || item.id}
                   horizontal
                   showsHorizontalScrollIndicator={false}
-                  contentContainerStyle={{ paddingHorizontal: 20 }}
+                  contentContainerStyle={{
+                    paddingHorizontal: 20,
+                    paddingTop: 4,
+                  }}
                   renderItem={({ item }: { item: any }) => {
                     // ── Your Story ──
                     if (item.isMyStory) {
                       const hasMyStory = myStories.length > 0;
                       const latestMyStory = hasMyStory ? myStories[myStories.length - 1] : null;
+                      const hasMyBadge = !!myNote || !!myMusic;
 
                       return (
                         <View className="mr-3.5 items-center">
+                          {/* Note + Music badge nakadikit sa avatar.
+                              Walang laman → "+ Note" na pupunta sa Notes & Music */}
+                          <MusicNoteBadge
+                            note={myNote}
+                            title={myMusic?.title}
+                            placeholder
+                            onPress={() => {
+                              if (!hasMyBadge) {
+                                router.push("/Message/MusicNotes");
+                                return;
+                              }
+                              setDiscOwner({
+                                uid: currentUser?.uid || "me",
+                                name: constructName(currentUserData),
+                                image: currentUserData?.profileImage || "",
+                                note: myNote,
+                                music: currentUserData?.music || null,
+                                isMe: true,
+                              });
+                            }}
+                          />
+
                           <TouchableOpacity
                             activeOpacity={0.8}
                             onPress={() => {
@@ -1676,14 +2325,39 @@ const Message = () => {
                               )}
                             </View>
 
+                            {/* + Add story */}
                             <TouchableOpacity
                               onPress={() => router.push("/Message/MydayEdit")}
                               className="absolute -bottom-1 -right-1 w-6 h-6 rounded-full bg-red-600 border-2 border-white items-center justify-center shadow-md shadow-red-300"
                             >
                               <Ionicons name="add" size={16} color="white" />
                             </TouchableOpacity>
+
+                            {/* Notes & Music button */}
+                            <TouchableOpacity
+                              onPress={() => router.push("/Message/MusicNotes")}
+                              activeOpacity={0.8}
+                              accessibilityLabel="Add or edit notes and music"
+                              style={{
+                                position: "absolute",
+                                bottom: -1,
+                                left: -1,
+                                width: 25,
+                                height: 25,
+                                borderRadius: 13,
+                                backgroundColor: "#7c3aed",
+                                borderWidth: 2,
+                                borderColor: "#ffffff",
+                                alignItems: "center",
+                                justifyContent: "center",
+                                zIndex: 35,
+                                elevation: 6,
+                              }}
+                            >
+                              <Ionicons name="musical-note" size={12} color="white" />
+                            </TouchableOpacity>
                           </TouchableOpacity>
-                          <Text className="text-[11px] text-gray-700 mt-2 font-bold w-[72px] text-center" numberOfLines={1}>
+                          <Text className="text-[11px] text-gray-700 mt-2 font-bold w-[92px] text-center" numberOfLines={1}>
                             Your Story
                           </Text>
                         </View>
@@ -1710,6 +2384,8 @@ const Message = () => {
                       ? hasUnseenStory ? "#ef4444" : "#9ca3af"
                       : item.status === "online" && !item.offline ? "#fca5a5" : "transparent";
 
+                    const friendMusic = getMusicDetails({ music: item.music });
+
                     return (
                       <TouchableOpacity
                         className="mr-3.5 items-center"
@@ -1723,6 +2399,21 @@ const Message = () => {
                             });
                         }}
                       >
+                        {/* Note + Music badge nakadikit sa avatar (tap → spinning disc) */}
+                        <MusicNoteBadge
+                          note={item.note}
+                          title={friendMusic?.title}
+                          onPress={() =>
+                            setDiscOwner({
+                              uid: item.uid,
+                              name: item.name,
+                              image: item.profileImage,
+                              note: item.note,
+                              music: item.music,
+                            })
+                          }
+                        />
+
                         <View className="relative">
                           <View
                             className="w-[68px] h-[68px] rounded-[22px] p-0.5 shadow-sm shadow-gray-200"
@@ -1752,7 +2443,7 @@ const Message = () => {
                             <StatusBadge status={item.status} size={14} />
                           )}
                         </View>
-                        <Text className="text-[11px] text-gray-700 mt-2 font-bold w-[72px] text-center" numberOfLines={1}>
+                        <Text className="text-[11px] text-gray-700 mt-2 font-bold w-[92px] text-center" numberOfLines={1}>
                           {item.name.split(" ")[0]}
                         </Text>
                       </TouchableOpacity>
