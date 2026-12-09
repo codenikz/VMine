@@ -31,11 +31,16 @@ type Track = {
   startSec?: number; // saved start of the 20s clip
 };
 
+const IS_WEB = Platform.OS === "web";
+
 const NOTE_DURATION_MS = 10 * 60 * 60 * 1000;
 const DEEZER = "https://api.deezer.com";
+const ITUNES = "https://itunes.apple.com";
+// Public CORS proxy, used only as a last-resort fallback on web
+const CORS_PROXY = "https://api.allorigins.win/raw?url=";
 
-const PREVIEW_SECONDS = 30; // Deezer preview length
-const CLIP_SECONDS = 20; // max length for MyDay music
+const PREVIEW_SECONDS = 30; // preview length (Deezer / iTunes)
+const CLIP_SECONDS = 20; // max length for profile music
 const MAX_START = PREVIEW_SECONDS - CLIP_SECONDS; // 10
 
 const fmt = (s: number) => {
@@ -46,19 +51,75 @@ const fmt = (s: number) => {
 const clamp = (v: number, min: number, max: number) =>
   Math.min(max, Math.max(min, v));
 
+// Alert.alert does nothing on web, so use window.alert there
+const notify = (title: string, message?: string) => {
+  if (IS_WEB) {
+    if (typeof window !== "undefined") {
+      window.alert(message ? `${title}\n\n${message}` : title);
+    }
+  } else {
+    Alert.alert(title, message);
+  }
+};
+
+// Hosted web pages are HTTPS, so audio/image URLs must be HTTPS too
+const https = (url?: string | null) =>
+  url ? url.replace(/^http:\/\//i, "https://") : "";
+
 const mapDeezerTrack = (t: any): Track => ({
   id: String(t.id),
   title: t.title_short || t.title,
   artist: t.artist?.name || "Unknown artist",
   duration: "0:30 preview",
-  artwork: t.album?.cover_medium || t.album?.cover,
-  audioUrl: t.preview,
+  artwork: https(t.album?.cover_medium || t.album?.cover) || undefined,
+  audioUrl: https(t.preview),
+});
+
+const mapItunesTrack = (t: any): Track => ({
+  id: String(t.trackId),
+  title: t.trackName,
+  artist: t.artistName || "Unknown artist",
+  duration: "0:30 preview",
+  artwork:
+    https(t.artworkUrl100 || t.artworkUrl60)?.replace(
+      /\/\d+x\d+bb\./,
+      "/300x300bb."
+    ) || undefined,
+  audioUrl: https(t.previewUrl),
 });
 
 // Decorative waveform bars for the trimmer
 const WAVE_BARS = Array.from({ length: 30 }, (_, i) =>
   Math.round((Math.sin(i * 1.7) + Math.cos(i * 0.6) + 2.4) * 8 + 8)
 );
+
+// ---------- Track sources ----------
+const fetchFromItunes = async (query: string): Promise<Track[]> => {
+  const term = query || "top hits";
+  const url = `${ITUNES}/search?term=${encodeURIComponent(
+    term
+  )}&media=music&entity=song&limit=30`;
+  const res = await fetch(url);
+  if (!res.ok) throw new Error(`iTunes ${res.status}`);
+  const json = await res.json();
+  return (json.results || [])
+    .filter((t: any) => t.previewUrl && t.trackId)
+    .map(mapItunesTrack);
+};
+
+const fetchFromDeezer = async (
+  query: string,
+  useProxy: boolean
+): Promise<Track[]> => {
+  const base = query
+    ? `${DEEZER}/search?q=${encodeURIComponent(query)}&limit=30`
+    : `${DEEZER}/chart/0/tracks?limit=30`;
+  const url = useProxy ? `${CORS_PROXY}${encodeURIComponent(base)}` : base;
+  const res = await fetch(url);
+  if (!res.ok) throw new Error(`Deezer ${res.status}`);
+  const json = await res.json();
+  return (json.data || []).filter((t: any) => t.preview).map(mapDeezerTrack);
+};
 
 export default function MusicNotes() {
   const uid = auth.currentUser?.uid;
@@ -99,13 +160,15 @@ export default function MusicNotes() {
   }, []);
 
   useEffect(() => {
-    setAudioModeAsync({ playsInSilentMode: true }).catch(() => {});
+    if (!IS_WEB) {
+      setAudioModeAsync({ playsInSilentMode: true }).catch(() => {});
+    }
     return () => stopPlayer();
   }, [stopPlayer]);
 
   const togglePreview = (track: Track) => {
     if (!track.audioUrl) {
-      Alert.alert("No preview", "Walang preview para sa kantang ito.");
+      notify("No preview", "This song has no preview available.");
       return;
     }
     if (playingId === track.id) {
@@ -114,7 +177,7 @@ export default function MusicNotes() {
     }
     stopPlayer();
     try {
-      const player = createAudioPlayer({ uri: track.audioUrl });
+      const player = createAudioPlayer({ uri: https(track.audioUrl) });
       player.addListener("playbackStatusUpdate", (status: any) => {
         if (status.didJustFinish) stopPlayer();
       });
@@ -123,7 +186,7 @@ export default function MusicNotes() {
       setPlayingId(track.id);
     } catch (error) {
       console.error("Playback error:", error);
-      Alert.alert("Error", "Hindi ma-play ang kanta.");
+      notify("Error", "Unable to play this song.");
     }
   };
 
@@ -135,7 +198,7 @@ export default function MusicNotes() {
     }
     stopPlayer();
     try {
-      const player = createAudioPlayer({ uri: track.audioUrl });
+      const player = createAudioPlayer({ uri: https(track.audioUrl) });
       const end = start + CLIP_SECONDS;
       let seeked = start <= 0;
 
@@ -145,20 +208,26 @@ export default function MusicNotes() {
           try {
             await player.seekTo(start);
           } catch {}
-          player.play();
+          // On web play() was already called from the tap (autoplay policy)
+          if (!IS_WEB) player.play();
           return;
         }
-        if (status.didJustFinish || (seeked && status.currentTime >= end)) {
+        if (
+          status.didJustFinish ||
+          (seeked && status.currentTime != null && status.currentTime >= end)
+        ) {
           stopPlayer();
         }
       });
 
       playerRef.current = player;
       setClipPlaying(true);
-      if (start <= 0) player.play();
+      // Web browsers only allow audio started directly from a user tap,
+      // so start immediately there and seek once the audio has loaded.
+      if (start <= 0 || IS_WEB) player.play();
     } catch (error) {
       console.error("Clip playback error:", error);
-      Alert.alert("Error", "Hindi ma-play ang kanta.");
+      notify("Error", "Unable to play this song.");
     }
   };
 
@@ -171,7 +240,7 @@ export default function MusicNotes() {
 
   const openTrimmer = (track: Track) => {
     if (!track.audioUrl) {
-      Alert.alert("No preview", "Walang preview para sa kantang ito.");
+      notify("No preview", "This song has no preview available.");
       return;
     }
     stopPlayer();
@@ -209,25 +278,31 @@ export default function MusicNotes() {
   const windowWidth = (timelineWidth * CLIP_SECONDS) / PREVIEW_SECONDS;
   const windowLeft = (timelineWidth * trimStart) / PREVIEW_SECONDS;
 
-  // ---------- Fetch songs (Deezer) ----------
+  // ---------- Fetch songs ----------
   const fetchTracks = useCallback(async (query: string) => {
     const id = ++requestId.current;
     setLoadingTracks(true);
     try {
-      const url = query
-        ? `${DEEZER}/search?q=${encodeURIComponent(query)}&limit=30`
-        : `${DEEZER}/chart/0/tracks?limit=30`; // trending chart
-      const res = await fetch(url);
-      const json = await res.json();
+      let list: Track[] = [];
+
+      if (IS_WEB) {
+        // Deezer blocks direct browser requests (CORS), so use iTunes first
+        try {
+          list = await fetchFromItunes(query);
+        } catch (e) {
+          console.warn("iTunes failed, trying Deezer via proxy:", e);
+          list = await fetchFromDeezer(query, true);
+        }
+      } else {
+        list = await fetchFromDeezer(query, false);
+      }
+
       if (id !== requestId.current) return;
-      const list: Track[] = (json.data || [])
-        .filter((t: any) => t.preview)
-        .map(mapDeezerTrack);
       setTracks(list);
     } catch (error) {
       console.error("Failed to fetch tracks:", error);
       if (id === requestId.current) {
-        Alert.alert("Error", "Hindi ma-load ang mga kanta. Check ang internet.");
+        notify("Error", "Unable to load songs. Please check your internet connection.");
       }
     } finally {
       if (id === requestId.current) setLoadingTracks(false);
@@ -279,7 +354,7 @@ export default function MusicNotes() {
         }
       } catch (error) {
         console.error("Failed to load notes/music:", error);
-        Alert.alert("Error", "Hindi ma-load ang Notes at Music. Subukan ulit.");
+        notify("Error", "Unable to load Notes and Music. Please try again.");
       } finally {
         if (mounted) setLoading(false);
       }
@@ -305,12 +380,12 @@ export default function MusicNotes() {
   // ---------- Actions ----------
   const saveNote = async () => {
     if (!uid) {
-      Alert.alert("Login required", "Mag-login muna para makapag-save ng note.");
+      notify("Login required", "Please log in to save a note.");
       return;
     }
     const value = note.trim();
     if (value.length > 100) {
-      Alert.alert("Too long", "Hanggang 100 characters lang ang note.");
+      notify("Too long", "Notes are limited to 100 characters.");
       return;
     }
     setSavingNote(true);
@@ -334,10 +409,10 @@ export default function MusicNotes() {
         setSavedNote(value);
         setNoteExpiresAt(expiresAt);
       }
-      Alert.alert("Saved", value ? "Your note will disappear after 10 hours." : "Note removed.");
+      notify("Saved", value ? "Your note will disappear after 10 hours." : "Note removed.");
     } catch (error) {
       console.error("Failed to save note:", error);
-      Alert.alert("Error", "Hindi na-save ang note. Subukan ulit.");
+      notify("Error", "Unable to save your note. Please try again.");
     } finally {
       setSavingNote(false);
     }
@@ -346,7 +421,7 @@ export default function MusicNotes() {
   const saveTrimmedMusic = async () => {
     if (!trimTrack) return;
     if (!uid) {
-      Alert.alert("Login required", "Mag-login muna para makapili ng music.");
+      notify("Login required", "Please log in to choose music.");
       return;
     }
     const track = trimTrack;
@@ -368,10 +443,13 @@ export default function MusicNotes() {
       });
       setSelectedTrack({ ...track, startSec });
       setTrimTrack(null);
-      Alert.alert("Music updated", `${track.title} (${fmt(startSec)} – ${fmt(startSec + CLIP_SECONDS)}) is now on your profile.`);
+      notify(
+        "Music updated",
+        `${track.title} (${fmt(startSec)} – ${fmt(startSec + CLIP_SECONDS)}) is now on your profile.`
+      );
     } catch (error) {
       console.error("Failed to save music:", error);
-      Alert.alert("Error", "Hindi na-save ang music. Subukan ulit.");
+      notify("Error", "Unable to save your music. Please try again.");
     } finally {
       setSavingMusic(false);
     }
@@ -384,7 +462,7 @@ export default function MusicNotes() {
       setSelectedTrack(null);
     } catch (error) {
       console.error("Failed to remove music:", error);
-      Alert.alert("Error", "Hindi maalis ang music.");
+      notify("Error", "Unable to remove your music.");
     }
   };
 
@@ -427,7 +505,13 @@ export default function MusicNotes() {
           data={tracks}
           keyExtractor={(item) => item.id}
           keyboardShouldPersistTaps="handled"
-          contentContainerStyle={{ padding: 20, paddingBottom: 40 }}
+          contentContainerStyle={{
+            padding: 20,
+            paddingBottom: 40,
+            width: "100%",
+            maxWidth: 640,
+            alignSelf: "center",
+          }}
           ListHeaderComponent={
             <>
               <View className="bg-red-50 border border-red-100 rounded-3xl p-4 mb-6">
@@ -578,7 +662,7 @@ export default function MusicNotes() {
           }
           ListFooterComponent={
             <Text className="text-[11px] leading-4 text-gray-400 mt-5">
-              Song previews (30 sec) provided by Deezer. Your profile music plays up to 20 seconds. Full-length playback requires a licensed music service.
+              Song previews (30 sec) provided by Deezer and Apple. Your profile music plays up to 20 seconds. Full-length playback requires a licensed music service.
             </Text>
           }
         />
@@ -592,7 +676,10 @@ export default function MusicNotes() {
         onRequestClose={closeTrimmer}
       >
         <View className="flex-1 justify-end bg-black/50">
-          <View className="bg-white rounded-t-3xl px-5 pt-5 pb-8">
+          <View
+            className="bg-white rounded-t-3xl px-5 pt-5 pb-8"
+            style={{ width: "100%", maxWidth: 640, alignSelf: "center" }}
+          >
             <View className="flex-row items-center justify-between mb-4">
               <Text className="text-lg font-extrabold text-gray-900">Adjust your clip</Text>
               <TouchableOpacity onPress={closeTrimmer} className="p-1">
@@ -633,17 +720,20 @@ export default function MusicNotes() {
               {/* Draggable 20s window */}
               <View
                 {...panResponder.panHandlers}
-                style={{
-                  position: "absolute",
-                  top: 0,
-                  bottom: 0,
-                  left: windowLeft,
-                  width: windowWidth,
-                  borderWidth: 3,
-                  borderColor: "#dc2626",
-                  borderRadius: 14,
-                  backgroundColor: "rgba(220,38,38,0.15)",
-                }}
+                style={[
+                  {
+                    position: "absolute",
+                    top: 0,
+                    bottom: 0,
+                    left: windowLeft,
+                    width: windowWidth,
+                    borderWidth: 3,
+                    borderColor: "#dc2626",
+                    borderRadius: 14,
+                    backgroundColor: "rgba(220,38,38,0.15)",
+                  },
+                  IS_WEB ? ({ cursor: "grab", touchAction: "none" } as any) : null,
+                ]}
               />
             </View>
 
