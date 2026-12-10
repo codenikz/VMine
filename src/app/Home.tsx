@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import {
   View,
+  Text,
   Image,
   TouchableOpacity,
   ActivityIndicator,
@@ -12,6 +13,7 @@ import { auth, database } from "../firebase/firebase";
 import { ref, onValue } from "firebase/database";
 import { router } from "expo-router";
 import Homepage from "./HomePage/Homepage";
+import { useUnseenChatCount } from "../hooks/useUnseenChatCount";
 
 // ── Find-Your-Chatmates Icon ─────────────────────────────────────────────────
 const DiamondHeartIcon = ({
@@ -49,6 +51,9 @@ const Home = () => {
   const [userData, setUserData] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const [pendingRequestCount, setPendingRequestCount] = useState(0);
+
+  // Number of chats with unseen messages (realtime)
+  const unseenChatCount = useUnseenChatCount();
 
   useEffect(() => {
     const currentUser = auth.currentUser;
@@ -116,13 +121,36 @@ const Home = () => {
               <Ionicons name="search-outline" size={24} color="#374151" />
             </TouchableOpacity>
 
-            {/* MESSAGES */}
+            {/* MESSAGES + unseen chat badge */}
             <TouchableOpacity
               className="w-12 h-12 rounded-2xl bg-gray-100 items-center justify-center"
               activeOpacity={0.7}
               onPress={() => router.push("../Message/Message")}
             >
               <Ionicons name="chatbubble-ellipses-outline" size={24} color="#374151" />
+
+              {unseenChatCount > 0 && (
+                <View
+                  style={{
+                    position: "absolute",
+                    top: -6,
+                    right: -6,
+                    minWidth: 20,
+                    height: 20,
+                    paddingHorizontal: 5,
+                    borderRadius: 10,
+                    backgroundColor: "#dc2626",
+                    borderWidth: 2,
+                    borderColor: "#ffffff",
+                    alignItems: "center",
+                    justifyContent: "center",
+                  }}
+                >
+                  <Text style={{ color: "#ffffff", fontSize: 10, fontWeight: "800" }}>
+                    {unseenChatCount > 99 ? "99+" : unseenChatCount}
+                  </Text>
+                </View>
+              )}
             </TouchableOpacity>
           </View>
         </View>

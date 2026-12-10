@@ -13,8 +13,9 @@ import {
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
 import { auth, database } from "../firebase/firebase";
-import { ref, get } from "firebase/database";
+import { ref, get, onValue } from "firebase/database";
 import { router } from "expo-router";
+import { useUnseenChatCount } from "../hooks/useUnseenChatCount";
 
 const menuItems = [
   { icon: "settings-outline", label: "Account Settings", route: "/Account/AccSettings" },
@@ -80,53 +81,70 @@ const Profile = () => {
   const [logoutModalVisible, setLogoutModalVisible] = useState(false);
   const [pendingRequestCount, setPendingRequestCount] = useState(0);
 
+  // Number of chats with unseen messages (realtime)
+  const unseenChatCount = useUnseenChatCount();
+
   // ── Friend profile modal state ─────────────────────────────────────────────
   const [profileModalVisible, setProfileModalVisible] = useState(false);
   const [selectedFriend, setSelectedFriend] = useState<any>(null);
   const [modalLoading, setModalLoading] = useState(false);
 
+  // ── Realtime pending friend requests badge (same as Home.tsx) ──────────────
+  useEffect(() => {
+    const currentUser = auth.currentUser;
+    if (!currentUser) return;
+
+    const pendingRef = ref(database, `users/${currentUser.uid}/pending`);
+    const unsubPending = onValue(pendingRef, (snapshot) => {
+      if (snapshot.exists()) {
+        setPendingRequestCount(Object.keys(snapshot.val()).length);
+      } else {
+        setPendingRequestCount(0);
+      }
+    });
+
+    return () => unsubPending();
+  }, []);
+
   useEffect(() => {
     const fetchProfileData = async () => {
-      const currentUser = auth.currentUser;
-      if (currentUser) {
-        // Fetch current user data
-        const userRef = ref(database, `users/${currentUser.uid}`);
-        const snapshot = await get(userRef);
-        if (snapshot.exists()) {
-          setUserData(snapshot.val());
-        }
+      try {
+        const currentUser = auth.currentUser;
+        if (currentUser) {
+          // Fetch current user data
+          const userRef = ref(database, `users/${currentUser.uid}`);
+          const snapshot = await get(userRef);
+          if (snapshot.exists()) {
+            setUserData(snapshot.val());
+          }
 
-        // Badge sa "People" icon kung may pending friend request
-        const requestsRef = ref(database, `users/${currentUser.uid}/friendRequests`);
-        const requestsSnapshot = await get(requestsRef);
-        if (requestsSnapshot.exists()) {
-          setPendingRequestCount(Object.keys(requestsSnapshot.val()).length);
-        }
+          // Fetch other users for the shortcuts (friends list simulation)
+          const usersRef = ref(database, "users");
+          const usersSnapshot = await get(usersRef);
+          if (usersSnapshot.exists()) {
+            const usersData = usersSnapshot.val();
+            const friendsList = Object.keys(usersData)
+              .filter((uid) => uid !== currentUser.uid) // exclude yourself
+              .map((uid) => {
+                const u = usersData[uid];
+                const first = u.firstName || "";
+                const last = u.lastName || "";
+                const name = first || last ? `${first} ${last}`.trim() : (u.fullName || u.name || "User");
 
-        // Fetch other users for the shortcuts (friends list simulation)
-        const usersRef = ref(database, "users");
-        const usersSnapshot = await get(usersRef);
-        if (usersSnapshot.exists()) {
-          const usersData = usersSnapshot.val();
-          const friendsList = Object.keys(usersData)
-            .filter((uid) => uid !== currentUser.uid) // Huwag isama ang sarili
-            .map((uid) => {
-              const u = usersData[uid];
-              // Kunin ang pangalan gamit ang parehong logic
-              const first = u.firstName || "";
-              const last = u.lastName || "";
-              const name = first || last ? `${first} ${last}`.trim() : (u.fullName || u.name || "User");
-
-              return {
-                id: uid,
-                name: name,
-                image: u.profileImage || "https://images.unsplash.com/photo-1494790108377-be9c29b29330?w=150",
-              };
-            });
-          setFriends(friendsList);
+                return {
+                  id: uid,
+                  name: name,
+                  image: u.profileImage || "https://images.unsplash.com/photo-1494790108377-be9c29b29330?w=150",
+                };
+              });
+            setFriends(friendsList);
+          }
         }
+      } catch (error) {
+        console.log("Error loading profile:", error);
+      } finally {
+        setLoading(false);
       }
-      setLoading(false);
     };
 
     fetchProfileData();
@@ -169,16 +187,16 @@ const Profile = () => {
   }
 
   const getDisplayName = () => {
-    if (!userData) return "Walang Pangalan";
+    if (!userData) return "No Name";
 
     if (userData.firstName || userData.lastName) {
       const first = userData.firstName || "";
       const middle = userData.middleName ? `${userData.middleName}` : "";
       const last = userData.lastName || "";
-      return `${first} ${middle} ${last}`.trim();
+      return `${first} ${middle} ${last}`.replace(/\s+/g, " ").trim();
     }
 
-    return userData.fullName || userData.name || "Walang Pangalan";
+    return userData.fullName || userData.name || "No Name";
   };
 
   const displayName = getDisplayName();
@@ -191,10 +209,11 @@ const Profile = () => {
 
   return (
     <SafeAreaView className="flex-1 bg-neutral-100">
-      {/* Header */}
+      {/* HEADER */}
       <View className="bg-white border-b border-gray-200">
+        {/* TOP ROW */}
         <View className="flex-row items-center justify-between pr-4 py-3">
-          {/* LOGO: mas maliit sa web, dati pa rin sa mobile */}
+          {/* LOGO: smaller on web, original size on mobile */}
           <Image
             source={require("../../assets/IMG/logoname.png")}
             style={
@@ -206,16 +225,49 @@ const Profile = () => {
           />
 
           <View className="flex-row items-center">
-            <TouchableOpacity className="w-12 h-12 rounded-2xl bg-gray-100 items-center justify-center mr-2">
+            {/* SEARCH */}
+            <TouchableOpacity
+              className="w-12 h-12 rounded-2xl bg-gray-100 items-center justify-center mr-2"
+              activeOpacity={0.7}
+            >
               <Ionicons name="search-outline" size={24} color="#374151" />
             </TouchableOpacity>
-            <TouchableOpacity className="w-12 h-12 rounded-2xl bg-gray-100 items-center justify-center">
+
+            {/* MESSAGES + unseen chat badge */}
+            <TouchableOpacity
+              className="w-12 h-12 rounded-2xl bg-gray-100 items-center justify-center"
+              activeOpacity={0.7}
+              onPress={() => router.push("../Message/Message")}
+            >
               <Ionicons name="chatbubble-ellipses-outline" size={24} color="#374151" />
+
+              {unseenChatCount > 0 && (
+                <View
+                  style={{
+                    position: "absolute",
+                    top: -6,
+                    right: -6,
+                    minWidth: 20,
+                    height: 20,
+                    paddingHorizontal: 5,
+                    borderRadius: 10,
+                    backgroundColor: "#dc2626",
+                    borderWidth: 2,
+                    borderColor: "#ffffff",
+                    alignItems: "center",
+                    justifyContent: "center",
+                  }}
+                >
+                  <Text style={{ color: "#ffffff", fontSize: 10, fontWeight: "800" }}>
+                    {unseenChatCount > 99 ? "99+" : unseenChatCount}
+                  </Text>
+                </View>
+              )}
             </TouchableOpacity>
           </View>
         </View>
 
-        {/* BOTTOM NAVIGATION — same as Home.tsx, "Profile" na ang active tab */}
+        {/* BOTTOM NAVIGATION — same as Home.tsx, Profile is the active tab */}
         <View className="flex-row items-center justify-around px-2 pb-1.5">
 
           {/* HOME */}
@@ -263,11 +315,14 @@ const Profile = () => {
           </TouchableOpacity>
 
           {/* NOTIFICATIONS */}
-          <TouchableOpacity className="flex-1 items-center py-2" activeOpacity={0.7}>
+          <TouchableOpacity
+            className="flex-1 items-center py-2"
+            activeOpacity={0.7}
+          >
             <Ionicons name="notifications-outline" size={30} color="#6b7280" />
           </TouchableOpacity>
 
-          {/* PROFILE (active — nandito na tayo) */}
+          {/* PROFILE (active) */}
           <TouchableOpacity
             className="flex-1 items-center py-2 border-b-2 border-red-600"
             activeOpacity={0.7}
@@ -287,6 +342,7 @@ const Profile = () => {
         {/* Profile / Account Card -> navigates to Account/AccPost.tsx */}
         <TouchableOpacity
           className="flex-row items-center justify-between bg-white rounded-2xl p-4 mb-5 shadow-sm border border-gray-200"
+          activeOpacity={0.7}
           onPress={() => router.push("/Account/AccPost")}
         >
           <View className="flex-row items-center flex-1 mr-2">
@@ -301,7 +357,6 @@ const Profile = () => {
               {displayName}
             </Text>
           </View>
-          {/* Tinanggal na ang repeat at chevron-down dito */}
         </TouchableOpacity>
 
         {/* Your Shortcuts (Dynamic from Firebase Users) */}
@@ -313,6 +368,7 @@ const Profile = () => {
                 <TouchableOpacity
                   key={item.id}
                   className="mr-3 items-center w-20"
+                  activeOpacity={0.7}
                   onPress={() => openFriendProfile(item.id)}
                 >
                   <View className="w-20 h-20 rounded-2xl bg-white shadow-sm border border-gray-200 overflow-hidden mb-1">
@@ -324,7 +380,7 @@ const Profile = () => {
                 </TouchableOpacity>
               ))
             ) : (
-              <Text className="text-xs text-gray-500 ml-1">Wala pang ibang users.</Text>
+              <Text className="text-xs text-gray-500 ml-1">No other users yet.</Text>
             )}
           </ScrollView>
         </View>
@@ -334,6 +390,7 @@ const Profile = () => {
           {menuItems.map((item, index) => (
             <TouchableOpacity
               key={item.label}
+              activeOpacity={0.7}
               onPress={() => handleMenuPress((item as any).route)}
               className={`flex-row items-center px-4 py-4 ${
                 index !== menuItems.length - 1 ? "border-b border-gray-100" : ""
@@ -351,6 +408,7 @@ const Profile = () => {
         {/* Logout Button */}
         <TouchableOpacity
           className="flex-row items-center justify-center bg-white rounded-2xl py-4 shadow-sm border border-gray-200"
+          activeOpacity={0.7}
           onPress={() => setLogoutModalVisible(true)}
         >
           <Ionicons name="log-out-outline" size={20} color="#dc2626" />
@@ -488,7 +546,7 @@ const Profile = () => {
 const styles = StyleSheet.create({
   modalOverlay: { flex: 1, backgroundColor: "rgba(0,0,0,0.4)", justifyContent: "center", alignItems: "center", padding: 24 },
   modalContent: {
-    width: "100%", backgroundColor: "#fff", borderRadius: 30, overflow: "hidden",
+    width: "100%", maxWidth: 480, backgroundColor: "#fff", borderRadius: 30, overflow: "hidden",
     shadowColor: "#000", shadowOffset: { width: 0, height: 10 }, shadowOpacity: 0.15, shadowRadius: 20, elevation: 10,
   },
   modalCloseBtn: {

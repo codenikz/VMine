@@ -27,11 +27,15 @@ import { router } from "expo-router";
    `storyReply` field so it shows up in the conversation.
 
    ── MUSIC (users/{uid}/music) ───────────────────────────────────────────────
-   { id, title, artist, artwork, audioUrl, startSec, durationSec, selectedAt }
+   { id, title, artist, artwork, audioUrl, startSec, durationSec,
+     selectedAt, musicExpiresAt }
+   Music lasts 120 hours (5 days) from selectedAt, then it disappears.
 ──────────────────────────────────────────────────────────────────────────── */
 const CHATS_PATH = "chats";
 const MESSAGES_KEY = "messages";
 const getChatId = (a: string, b: string) => [a, b].sort().join("_");
+
+const MUSIC_DURATION_MS = 120 * 60 * 60 * 1000; // 120 hours
 
 const REACTIONS = ["❤️", "😂", "😮", "😢", "🔥", "👏"];
 
@@ -145,9 +149,27 @@ const getActiveNote = (userData: any): string => {
   return note && expiresAt > Date.now() ? note : "";
 };
 
-const getMusicDetails = (userData: any): { title: string; artist: string } | null => {
+// When does this user's music expire? (older saves have no musicExpiresAt → selectedAt + 120h)
+const getMusicExpiry = (music: any): number => {
+  if (!music || typeof music !== "object") return 0;
+  const explicit = Number(music.musicExpiresAt || 0);
+  if (explicit) return explicit;
+  const selectedAt = Number(music.selectedAt || 0);
+  return selectedAt ? selectedAt + MUSIC_DURATION_MS : 0;
+};
+
+// Returns the music object only while it is still within its 120 hours
+const getActiveMusic = (userData: any): any | null => {
   const music = userData?.music;
   if (!music || typeof music !== "object" || !music.title) return null;
+  const expiresAt = getMusicExpiry(music);
+  if (expiresAt && expiresAt <= Date.now()) return null;
+  return music;
+};
+
+const getMusicDetails = (userData: any): { title: string; artist: string } | null => {
+  const music = getActiveMusic(userData);
+  if (!music) return null;
   return {
     title: String(music.title),
     artist: music.artist ? String(music.artist) : "",
@@ -1124,7 +1146,7 @@ const Message = () => {
     };
   }, [currentUser]);
 
-  // Refresh offline labels every minute
+  // Refresh offline labels (and expiry checks) every minute
   useEffect(() => {
     const t = setInterval(() => setTick((v) => v + 1), 60000);
     return () => clearInterval(t);
@@ -1142,7 +1164,19 @@ const Message = () => {
       remove(ref(database, `users/${currentUser.uid}/noteCreatedAt`)).catch(() => {});
       remove(ref(database, `users/${currentUser.uid}/noteExpiresAt`)).catch(() => {});
     }
-  }, [currentUser, currentUserData?.note, currentUserData?.noteExpiresAt]);
+  }, [currentUser, currentUserData?.note, currentUserData?.noteExpiresAt, tick]);
+
+  // Remove this user's expired music (120 hours) from Firebase.
+  // Other users' expired music is hidden locally by getActiveMusic().
+  useEffect(() => {
+    if (!currentUser || !currentUserData?.music) return;
+    const expiresAt = getMusicExpiry(currentUserData.music);
+    if (expiresAt > 0 && expiresAt <= Date.now()) {
+      remove(ref(database, `users/${currentUser.uid}/music`)).catch((err) =>
+        console.warn("Could not clear expired music:", err)
+      );
+    }
+  }, [currentUser, currentUserData?.music, tick]);
 
   // ── Current user, friends list, stories ────────────────────────────────────
   useEffect(() => {
@@ -1266,7 +1300,7 @@ const Message = () => {
       return {
         uid, name: constructName(u), profileImage: u?.profileImage || "",
         status: (u?.status || "online") as UserStatus, offline, lastSeen,
-        note: getActiveNote(u), music: u?.music || null,
+        note: getActiveNote(u), music: getActiveMusic(u),
       };
     });
   }, [friendUids, friendUsers, tick]);
@@ -1577,6 +1611,7 @@ const Message = () => {
   const myStatus: UserStatus = currentUserData?.status || "online";
   const myStories: Story[] = currentUser ? storiesByUserId[currentUser.uid] || [] : [];
   const myNote = getActiveNote(currentUserData);
+  const myActiveMusic = getActiveMusic(currentUserData); // nawawala pagkatapos ng 120 hrs
   const myMusic = getMusicDetails(currentUserData);
   const currentViewedStory = activeStoryGroup ? activeStoryGroup[currentStoryIndex] : null;
 
@@ -2292,7 +2327,7 @@ const Message = () => {
                                 name: constructName(currentUserData),
                                 image: currentUserData?.profileImage || "",
                                 note: myNote,
-                                music: currentUserData?.music || null,
+                                music: myActiveMusic,
                                 isMe: true,
                               });
                             }}

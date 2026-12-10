@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useRef } from "react";
+import React, { useEffect, useState, useRef, useCallback } from "react";
 import {
   View,
   Text,
@@ -17,9 +17,10 @@ import {
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
 import * as ImagePicker from "expo-image-picker";
+import { createAudioPlayer, setAudioModeAsync, AudioPlayer } from "expo-audio";
 import { auth, database } from "../../firebase/firebase";
 import { ref, get, update, push, set, serverTimestamp, remove, onValue } from "firebase/database";
-import { router } from "expo-router";
+import { router, useFocusEffect } from "expo-router";
 
 type ReactionType = "like" | "love" | "haha" | "wow" | "sad" | "angry";
 
@@ -79,9 +80,267 @@ const getReactionType = (entry: any): ReactionType | undefined => {
   return entry.type as ReactionType;
 };
 
+// ── NOTE + MUSIC helpers (kapareho ng VMessage) ──────────────────────────────
+const MUSIC_DURATION_MS = 120 * 60 * 60 * 1000; // 120 hours
+
+// Notes are visible only until noteExpiresAt. Timestamps are stored in milliseconds.
+const getActiveNote = (data: any): string => {
+  const note = typeof data?.note === "string" ? data.note.trim() : "";
+  const expiresAt = Number(data?.noteExpiresAt || 0);
+  return note && expiresAt > Date.now() ? note : "";
+};
+
+// Kailan mawawala ang music? (older saves walang musicExpiresAt → selectedAt + 120h)
+const getMusicExpiry = (music: any): number => {
+  if (!music || typeof music !== "object") return 0;
+  const explicit = Number(music.musicExpiresAt || 0);
+  if (explicit) return explicit;
+  const selectedAt = Number(music.selectedAt || 0);
+  return selectedAt ? selectedAt + MUSIC_DURATION_MS : 0;
+};
+
+// Ibabalik lang ang music habang nasa loob pa ng 120 hours
+const getActiveMusic = (data: any): any | null => {
+  const music = data?.music;
+  if (!music || typeof music !== "object" || !music.title) return null;
+  const expiresAt = getMusicExpiry(music);
+  if (expiresAt && expiresAt <= Date.now()) return null;
+  return music;
+};
+
+const getMusicDetails = (data: any): { title: string; artist: string } | null => {
+  const music = getActiveMusic(data);
+  if (!music) return null;
+  return {
+    title: String(music.title),
+    artist: music.artist ? String(music.artist) : "",
+  };
+};
+
+// ── Note + Music badge: nakadikit sa taas ng avatar (Messenger/dream-style) ──
+// Ang bubble ay nag-o-overlap sa avatar ng BADGE_OVERLAP px.
+const BADGE_SLOT_HEIGHT = 50;
+const BADGE_OVERLAP = 16;
+const BADGE_NET_HEIGHT = BADGE_SLOT_HEIGHT - BADGE_OVERLAP; // layout space na kinukuha ng badge
+const SOUND_BTN_SIZE = 28;
+
+const MusicNoteBadge = ({
+  note,
+  title,
+  onPress,
+  placeholder = false,
+}: {
+  note?: string;
+  title?: string;
+  onPress: () => void;
+  placeholder?: boolean; // "+ Note" para sa sarili kapag wala pang laman
+}) => {
+  const hasNote = !!note;
+  const hasMusic = !!title;
+
+  // Walang ipapakita
+  if (!hasNote && !hasMusic && !placeholder) {
+    return <View style={{ height: BADGE_NET_HEIGHT }} />;
+  }
+
+  // "+ Note" bubble (kapag wala pang note/music)
+  if (!hasNote && !hasMusic && placeholder) {
+    return (
+      <View
+        pointerEvents="box-none"
+        style={{
+          height: BADGE_SLOT_HEIGHT,
+          width: 88,
+          alignItems: "center",
+          justifyContent: "flex-end",
+          marginBottom: -BADGE_OVERLAP,
+          zIndex: 20,
+          elevation: 20,
+        }}
+      >
+        <TouchableOpacity
+          activeOpacity={0.85}
+          onPress={onPress}
+          style={{
+            flexDirection: "row",
+            alignItems: "center",
+            paddingHorizontal: 10,
+            paddingVertical: 5,
+            borderRadius: 14,
+            backgroundColor: "#ffffff",
+            borderWidth: 1.5,
+            borderColor: "#fda4af",
+            borderStyle: "dashed",
+            marginBottom: 2,
+          }}
+        >
+          <Ionicons name="add" size={12} color="#e11d48" />
+          <Text style={{ color: "#e11d48", fontSize: 10, fontWeight: "800", marginLeft: 2 }}>
+            Note
+          </Text>
+        </TouchableOpacity>
+        <View
+          pointerEvents="none"
+          style={{
+            position: "absolute",
+            bottom: -2,
+            left: 30,
+            width: 7,
+            height: 7,
+            borderRadius: 4,
+            backgroundColor: "#ffffff",
+            borderWidth: 1.5,
+            borderColor: "#fda4af",
+          }}
+        />
+      </View>
+    );
+  }
+
+  return (
+    <View
+      pointerEvents="box-none"
+      style={{
+        height: BADGE_SLOT_HEIGHT,
+        width: 88,
+        alignItems: "center",
+        justifyContent: "flex-end",
+        marginBottom: -BADGE_OVERLAP, // humihila pababa → dumidikit/nag-o-overlap sa avatar
+        zIndex: 20,
+        elevation: 20,
+      }}
+    >
+      <TouchableOpacity
+        activeOpacity={0.88}
+        onPress={onPress}
+        style={{
+          minWidth: 52,
+          maxWidth: 88,
+          borderRadius: 16,
+          backgroundColor: "#ffffff",
+          borderWidth: 1.5,
+          borderColor: "#fecdd3",
+          overflow: "hidden",
+          shadowColor: "#be123c",
+          shadowOpacity: 0.22,
+          shadowRadius: 6,
+          shadowOffset: { width: 0, height: 3 },
+          elevation: 6,
+        }}
+      >
+        {hasNote ? (
+          <View style={{ paddingHorizontal: 8, paddingTop: 5, paddingBottom: hasMusic ? 4 : 5 }}>
+            <Text
+              numberOfLines={hasMusic ? 1 : 2}
+              style={{
+                color: "#9f1239",
+                fontSize: 10,
+                lineHeight: 12,
+                fontWeight: "800",
+                textAlign: "center",
+              }}
+            >
+              {note}
+            </Text>
+          </View>
+        ) : null}
+
+        {hasMusic ? (
+          <View
+            style={{
+              flexDirection: "row",
+              alignItems: "center",
+              justifyContent: "center",
+              paddingHorizontal: 7,
+              paddingVertical: 4,
+              backgroundColor: "#f5f3ff",
+              borderTopWidth: hasNote ? 1 : 0,
+              borderTopColor: "#ede9fe",
+            }}
+          >
+            <View
+              style={{
+                width: 14,
+                height: 14,
+                borderRadius: 7,
+                backgroundColor: "#7c3aed",
+                alignItems: "center",
+                justifyContent: "center",
+                marginRight: 4,
+              }}
+            >
+              <Ionicons name="musical-note" size={8} color="white" />
+            </View>
+            <Text
+              numberOfLines={1}
+              style={{ color: "#6d28d9", fontSize: 9, fontWeight: "800", flexShrink: 1, maxWidth: 56 }}
+            >
+              {title}
+            </Text>
+          </View>
+        ) : null}
+      </TouchableOpacity>
+
+      {/* thought-bubble tail na dumidikit sa avatar */}
+      <View
+        pointerEvents="none"
+        style={{
+          position: "absolute",
+          bottom: -3,
+          left: 30,
+          width: 9,
+          height: 9,
+          borderRadius: 5,
+          backgroundColor: "#ffffff",
+          borderWidth: 1.5,
+          borderColor: "#fecdd3",
+        }}
+      />
+    </View>
+  );
+};
+
+// ── Bilog na sound button (mute / unmute ng song) ────────────────────────────
+const SoundToggleButton = ({ on, onPress }: { on: boolean; onPress: () => void }) => (
+  <TouchableOpacity
+    activeOpacity={0.8}
+    onPress={onPress}
+    accessibilityLabel={on ? "Mute song" : "Unmute song"}
+    style={{
+      width: SOUND_BTN_SIZE,
+      height: SOUND_BTN_SIZE,
+      borderRadius: SOUND_BTN_SIZE / 2,
+      backgroundColor: on ? "#7c3aed" : "#ffffff",
+      borderWidth: 1.5,
+      borderColor: on ? "#ddd6fe" : "#e5e7eb",
+      alignItems: "center",
+      justifyContent: "center",
+      shadowColor: "#7c3aed",
+      shadowOpacity: on ? 0.35 : 0.12,
+      shadowRadius: 5,
+      shadowOffset: { width: 0, height: 2 },
+      elevation: 6,
+    }}
+  >
+    <Ionicons
+      name={on ? "volume-high" : "volume-mute"}
+      size={15}
+      color={on ? "#ffffff" : "#6b7280"}
+    />
+  </TouchableOpacity>
+);
+
 const AccPost = () => {
   const [userData, setUserData] = useState<any>(null);
   const [loading, setLoading] = useState(true);
+
+  // Live note + music (para mag-update agad pagbalik mula sa Notes & Music)
+  const [noteMusicData, setNoteMusicData] = useState<any>(null);
+  const [tick, setTick] = useState(0);
+
+  // Sound ng song: laging MUTE pagbukas; tutunog lang kapag in-unmute
+  const [soundOn, setSoundOn] = useState(false);
+  const playerRef = useRef<AudioPlayer | null>(null);
 
   // Edit Profile modal state
   const [editVisible, setEditVisible] = useState(false);
@@ -133,6 +392,13 @@ const AccPost = () => {
     { uid: string; name: string; profileImage?: string }[]
   >([]);
 
+  // ── Active music info (para sa badge + audio) ─────────────────────────────
+  const noteSource = noteMusicData ?? userData;
+  const activeMusic = getActiveMusic(noteSource);
+  const audioUrl: string = activeMusic?.audioUrl || "";
+  const clipStart = Number(activeMusic?.startSec || 0);
+  const clipDur = Number(activeMusic?.durationSec || 20) || 20;
+
   useEffect(() => {
     const fetchUserData = async () => {
       const currentUser = auth.currentUser;
@@ -166,6 +432,106 @@ const AccPost = () => {
 
     fetchUserData();
   }, []);
+
+  // Live listener para sa note + music ng sarili
+  useEffect(() => {
+    const currentUser = auth.currentUser;
+    if (!currentUser) return;
+
+    const unsub = onValue(ref(database, `users/${currentUser.uid}`), (snap) => {
+      if (snap.exists()) {
+        const v = snap.val();
+        setNoteMusicData({
+          note: v.note,
+          noteExpiresAt: v.noteExpiresAt,
+          music: v.music,
+        });
+      } else {
+        setNoteMusicData(null);
+      }
+    });
+
+    return () => unsub();
+  }, []);
+
+  // I-refresh bawat minuto para mawala ang expired note/music
+  useEffect(() => {
+    const t = setInterval(() => setTick((v) => v + 1), 60000);
+    return () => clearInterval(t);
+  }, []);
+
+  // Pag-alis sa screen (hal. papunta sa Notes & Music) → i-mute ulit
+  useFocusEffect(
+    useCallback(() => {
+      return () => setSoundOn(false);
+    }, [])
+  );
+
+  // Kapag nawala/na-expire ang song → i-mute
+  useEffect(() => {
+    if (!audioUrl) setSoundOn(false);
+  }, [audioUrl]);
+
+  // ── AUDIO: tutugtog lang kapag naka-unmute; clip lang ang pinapatugtog (loop) ──
+  useEffect(() => {
+    if (!soundOn || !audioUrl) return;
+
+    let cancelled = false;
+    let looping = false;
+    let player: AudioPlayer | null = null;
+    let sub: any = null;
+
+    setAudioModeAsync({ playsInSilentMode: true }).catch(() => {});
+
+    try {
+      player = createAudioPlayer({ uri: audioUrl });
+      playerRef.current = player;
+      let ready = clipStart <= 0;
+
+      const begin = () => {
+        if (cancelled || !player) return;
+        player.play();
+      };
+
+      sub = player.addListener("playbackStatusUpdate", (status: any) => {
+        if (cancelled || !player) return;
+
+        if (!ready && status.isLoaded) {
+          ready = true;
+          Promise.resolve(player.seekTo(clipStart))
+            .catch(() => {})
+            .finally(begin);
+          return;
+        }
+        if (!ready) return;
+
+        const t = Number(status.currentTime || 0);
+        if ((status.didJustFinish || t >= clipStart + clipDur) && !looping) {
+          looping = true;
+          Promise.resolve(player.seekTo(clipStart))
+            .catch(() => {})
+            .finally(() => {
+              if (!cancelled && player) player.play();
+              looping = false;
+            });
+        }
+      });
+
+      if (clipStart <= 0) begin();
+    } catch (error) {
+      console.error("Profile song playback error:", error);
+    }
+
+    return () => {
+      cancelled = true;
+      try {
+        sub?.remove?.();
+        player?.pause();
+        player?.remove();
+      } catch {}
+      playerRef.current = null;
+    };
+  }, [soundOn, audioUrl, clipStart, clipDur]);
 
   const getDisplayName = (uData = userData) => {
     if (!uData) return "No Name";
@@ -837,6 +1203,13 @@ const AccPost = () => {
     { label: "Following", value: userData?.followingCount ?? 0, icon: "person-add-outline" },
   ];
 
+  // Note + music na ipapakita sa avatar (nawawala kapag expired)
+  const myNote = getActiveNote(noteSource);
+  const myMusic = getMusicDetails(noteSource);
+  const hasPlayableSong = !!myMusic && !!audioUrl;
+  // tick ay para ma-re-evaluate ang expiry kada minuto
+  void tick;
+
   return (
     <SafeAreaView className="flex-1 bg-neutral-100">
       <ScrollView contentContainerStyle={{ paddingBottom: 48 }}>
@@ -862,21 +1235,60 @@ const AccPost = () => {
         </View>
 
         {/* Profile Info Area */}
-        <View className="px-6 -mt-20 mb-5">
-          <TouchableOpacity 
-            activeOpacity={0.9} 
-            onPress={() => handleUpdateImage("profileImage")}
-            className="w-36 h-36 rounded-full border-4 border-neutral-100 bg-gray-200 overflow-hidden items-center justify-center shadow-md relative"
-          >
-            {userData?.profileImage ? (
-              <Image source={{ uri: userData.profileImage }} className="w-full h-full" resizeMode="cover" />
-            ) : (
-              <Ionicons name="person" size={56} color="#9ca3af" />
-            )}
-            <View className="absolute bottom-0 w-full bg-black/40 py-1 items-center justify-center">
-              <Ionicons name="camera" size={14} color="#fff" />
+        <View className="px-6 -mt-20 mb-5" style={{ zIndex: 5 }}>
+          {/* Avatar + Note/Music badge (nakadikit sa taas ng avatar) */}
+          <View style={{ width: 144, height: 144, position: "relative", overflow: "visible", zIndex: 10 }}>
+            <TouchableOpacity
+              activeOpacity={0.9}
+              onPress={() => handleUpdateImage("profileImage")}
+              className="w-36 h-36 rounded-full border-4 border-neutral-100 bg-gray-200 overflow-hidden items-center justify-center shadow-md relative"
+            >
+              {userData?.profileImage ? (
+                <Image source={{ uri: userData.profileImage }} className="w-full h-full" resizeMode="cover" />
+              ) : (
+                <Ionicons name="person" size={56} color="#9ca3af" />
+              )}
+              <View className="absolute bottom-0 w-full bg-black/40 py-1 items-center justify-center">
+                <Ionicons name="camera" size={14} color="#fff" />
+              </View>
+            </TouchableOpacity>
+
+            {/* Note + song bubble: nasa ibabaw ng avatar, naka-overlap ng kaunti */}
+            <View
+              pointerEvents="box-none"
+              style={{
+                position: "absolute",
+                top: -(BADGE_SLOT_HEIGHT - BADGE_OVERLAP),
+                left: (144 - 88) / 2,
+                zIndex: 30,
+                elevation: 30,
+              }}
+            >
+              <MusicNoteBadge
+                note={myNote}
+                title={myMusic?.title}
+                placeholder
+                onPress={() => router.push("/Message/MusicNotes")}
+              />
             </View>
-          </TouchableOpacity>
+
+            {/* Bilog na sound button: katabi ng bubble (mute by default) */}
+            {hasPlayableSong && (
+              <View
+                pointerEvents="box-none"
+                style={{
+                  position: "absolute",
+                  top: -(BADGE_SLOT_HEIGHT - BADGE_OVERLAP) + (BADGE_SLOT_HEIGHT - SOUND_BTN_SIZE) / 2 - 4,
+                  left: (144 - 88) / 2 + 88 + 2,
+                  zIndex: 40,
+                  elevation: 40,
+                }}
+              >
+                <SoundToggleButton on={soundOn} onPress={() => setSoundOn((v) => !v)} />
+              </View>
+            )}
+          </View>
+
           <Text className="text-2xl font-bold text-gray-900 mt-4" numberOfLines={1}>
             {displayName}
           </Text>

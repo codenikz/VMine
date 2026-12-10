@@ -14,6 +14,8 @@ import {
   Dimensions,
   Pressable,
   RefreshControl,
+  KeyboardAvoidingView,
+  Platform,
 } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import * as ImagePicker from "expo-image-picker";
@@ -27,12 +29,29 @@ type ReactionData = {
   userName: string;
 };
 
+type LikesMap = { [userId: string]: ReactionData | string };
+
+// Reply sa ilalim ng isang comment (Facebook-style, isang level lang)
+type ReplyItem = {
+  id: string;
+  userId: string;
+  userName: string;
+  text: string;
+  image?: string;
+  replyToName?: string; // kapag nag-reply sa mismong reply ng ibang tao
+  createdAt: number;
+  likes?: LikesMap;
+};
+
 type CommentItem = {
   id: string;
   userId: string;
   userName: string;
   text: string;
+  image?: string;
   createdAt: number;
+  likes?: LikesMap;
+  replies?: { [replyId: string]: ReplyItem };
 };
 
 type SharedPostInfo = {
@@ -52,12 +71,17 @@ type FeedPost = {
   text?: string;
   images?: string[];
   createdAt: number;
-  likes: { [userId: string]: ReactionData | string };
+  likes: LikesMap;
   comments: { [commentId: string]: CommentItem };
   isShared?: boolean;
   sharedPost?: SharedPostInfo;
   mentions?: { uid: string; name: string }[];
 };
+
+// Ano ang nire-react-an sa picker: post o comment/reply
+type PickerTarget =
+  | { kind: "post"; post: FeedPost }
+  | { kind: "comment"; path: string; likes: LikesMap | undefined };
 
 const POST_IMAGE_SLOTS = 6;
 const { width: SCREEN_WIDTH, height: SCREEN_HEIGHT } = Dimensions.get("window");
@@ -77,6 +101,21 @@ const getReactionType = (entry: any): ReactionType | undefined => {
   if (!entry) return undefined;
   if (typeof entry === "string") return "like";
   return entry.type as ReactionType;
+};
+
+// Ginagawang pare-pareho ang format ng likes (may luma na string format)
+const normalizeLikes = (likes: any) => {
+  const out: { [uid: string]: ReactionData } = {};
+  Object.entries(likes || {}).forEach(([uid, entry]) => {
+    const t = getReactionType(entry);
+    if (t) {
+      out[uid] = {
+        type: t,
+        userName: typeof entry === "string" ? entry : (entry as ReactionData).userName,
+      };
+    }
+  });
+  return out;
 };
 
 const getUserDisplayName = (uData: any) => {
@@ -102,6 +141,33 @@ const formatPostDate = (timestamp?: number) => {
   });
 };
 
+// "now", "5m", "3h", "2d"...
+const timeAgo = (timestamp?: number) => {
+  if (!timestamp) return "";
+  const diff = Math.max(0, Date.now() - timestamp);
+  const sec = Math.floor(diff / 1000);
+  if (sec < 60) return "now";
+  const min = Math.floor(sec / 60);
+  if (min < 60) return `${min}m`;
+  const hr = Math.floor(min / 60);
+  if (hr < 24) return `${hr}h`;
+  const day = Math.floor(hr / 24);
+  if (day < 7) return `${day}d`;
+  const week = Math.floor(day / 7);
+  if (week < 5) return `${week}w`;
+  return formatPostDate(timestamp);
+};
+
+// Kabuuang bilang ng comments + replies
+const countAllComments = (comments: { [id: string]: CommentItem } | undefined) => {
+  let total = 0;
+  Object.values(comments || {}).forEach((c) => {
+    total += 1;
+    total += Object.keys(c?.replies || {}).length;
+  });
+  return total;
+};
+
 const Homepage = () => {
   const currentUser = auth.currentUser;
 
@@ -109,6 +175,8 @@ const Homepage = () => {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [currentUserData, setCurrentUserData] = useState<any>(null);
+  // uid -> { profileImage } para sa avatar ng mga nag-comment (hindi na kailangang i-save sa bawat comment)
+  const [usersMap, setUsersMap] = useState<{ [uid: string]: { name: string; profileImage?: string } }>({});
 
   // Create Post modal state
   const [postVisible, setPostVisible] = useState(false);
@@ -121,12 +189,35 @@ const Homepage = () => {
 
   // Comment Modal state
   const [commentModalVisible, setCommentModalVisible] = useState(false);
-  const [activePost, setActivePost] = useState<FeedPost | null>(null);
+  const [activePostKey, setActivePostKey] = useState<{ authorUid: string; id: string } | null>(null);
   const [commentInput, setCommentInput] = useState("");
-  const [currentPostComments, setCurrentPostComments] = useState<CommentItem[]>([]);
+  const [commentImage, setCommentImage] = useState<string | null>(null);
+  const [sendingComment, setSendingComment] = useState(false);
+  const [replyingTo, setReplyingTo] = useState<{
+    commentId: string;
+    displayName: string;
+    replyToName?: string;
+  } | null>(null);
+  const [expandedComments, setExpandedComments] = useState<{ [commentId: string]: boolean }>({});
+  const [commentImagePreview, setCommentImagePreview] = useState<string | null>(null);
+  const commentInputRef = useRef<TextInput | null>(null);
 
-  // Reaction Picker state
-  const [reactionPicker, setReactionPicker] = useState<{ post: FeedPost; x: number; y: number } | null>(null);
+  // Live na post (galing sa realtime listener) para auto-update ang comments/reactions/replies
+  const activePost =
+    activePostKey
+      ? posts.find((p) => p.id === activePostKey.id && p.authorUid === activePostKey.authorUid) || null
+      : null;
+
+  const commentList: CommentItem[] = Object.keys(activePost?.comments || {})
+    .map((key) => ({ ...(activePost!.comments[key] as any), id: key }))
+    .sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
+
+  // Reaction Picker state (post at comment)
+  const [reactionPicker, setReactionPicker] = useState<{
+    target: PickerTarget;
+    x: number;
+    y: number;
+  } | null>(null);
   const pickerAnim = useRef(new Animated.Value(0)).current;
   const iconAnims = useRef(REACTIONS.map(() => new Animated.Value(0))).current;
 
@@ -214,11 +305,27 @@ const Homepage = () => {
     return combined;
   };
 
+  // Gumagawa ng uid -> {name, profileImage} map para sa avatar ng commenters
+  const buildUsersMap = (snapshot: any) => {
+    const map: { [uid: string]: { name: string; profileImage?: string } } = {};
+    if (snapshot.exists()) {
+      const allUsers = snapshot.val();
+      Object.keys(allUsers).forEach((uid) => {
+        map[uid] = {
+          name: getUserDisplayName(allUsers[uid]),
+          profileImage: allUsers[uid]?.profileImage || "",
+        };
+      });
+    }
+    return map;
+  };
+
   // Keep a one-time fetch for pull-to-refresh
   const fetchAllPosts = async () => {
     try {
       const snapshot = await get(ref(database, "users"));
       setPosts(buildPostsFromSnapshot(snapshot));
+      setUsersMap(buildUsersMap(snapshot));
     } catch (error) {
       console.error("Failed to fetch feed:", error);
     } finally {
@@ -251,6 +358,7 @@ const Homepage = () => {
     // ── Realtime listener for all users/posts ────────────────────────────
     const postsUnsub = onValue(ref(database, "users"), (snapshot) => {
       setPosts(buildPostsFromSnapshot(snapshot));
+      setUsersMap(buildUsersMap(snapshot));
       setLoading(false);
       setRefreshing(false);
     });
@@ -492,21 +600,12 @@ const Homepage = () => {
     }
   };
 
-  // ===== REACTIONS =====
+  // ===== REACTIONS (POST) =====
 
   const handleSetReaction = async (post: FeedPost, type: ReactionType | null) => {
     if (!currentUser) return;
 
-    const currentLikes: { [uid: string]: ReactionData } = {};
-    Object.entries(post.likes || {}).forEach(([uid, entry]) => {
-      const t = getReactionType(entry);
-      if (t) {
-        currentLikes[uid] = {
-          type: t,
-          userName: typeof entry === "string" ? entry : (entry as ReactionData).userName,
-        };
-      }
-    });
+    const currentLikes = normalizeLikes(post.likes);
 
     if (type === null) {
       delete currentLikes[currentUser.uid];
@@ -538,8 +637,41 @@ const Homepage = () => {
     }
   };
 
-  const openReactionPicker = (post: FeedPost, pageX: number, pageY: number) => {
-    setReactionPicker({ post, x: pageX, y: pageY });
+  // ===== REACTIONS (COMMENT / REPLY) =====
+  // Naka-save sa: users/{authorUid}/posts/{postId}/comments/{commentId}/likes
+  //           o: users/{authorUid}/posts/{postId}/comments/{commentId}/replies/{replyId}/likes
+
+  const handleSetCommentReaction = async (
+    path: string,
+    likes: LikesMap | undefined,
+    type: ReactionType | null
+  ) => {
+    if (!currentUser) return;
+
+    const next = normalizeLikes(likes);
+    if (type === null) {
+      delete next[currentUser.uid];
+    } else {
+      next[currentUser.uid] = { type, userName: myDisplayName };
+    }
+
+    try {
+      // null = buburahin ang node kapag wala nang reaction
+      await set(ref(database, path), Object.keys(next).length > 0 ? next : null);
+    } catch (error) {
+      console.error("Failed to update comment reaction:", error);
+    }
+  };
+
+  const handleToggleCommentLike = (path: string, likes: LikesMap | undefined) => {
+    if (!currentUser) return;
+    const existing = (likes as any)?.[currentUser.uid];
+    handleSetCommentReaction(path, likes, existing ? null : "like");
+  };
+
+  // ===== REACTION PICKER (shared animation) =====
+
+  const runPickerAnimation = () => {
     pickerAnim.setValue(0);
     iconAnims.forEach((a) => a.setValue(0));
 
@@ -563,6 +695,21 @@ const Homepage = () => {
     ).start();
   };
 
+  const openReactionPicker = (post: FeedPost, pageX: number, pageY: number) => {
+    setReactionPicker({ target: { kind: "post", post }, x: pageX, y: pageY });
+    runPickerAnimation();
+  };
+
+  const openCommentReactionPicker = (
+    path: string,
+    likes: LikesMap | undefined,
+    pageX: number,
+    pageY: number
+  ) => {
+    setReactionPicker({ target: { kind: "comment", path, likes }, x: pageX, y: pageY });
+    runPickerAnimation();
+  };
+
   const closeReactionPicker = () => {
     Animated.timing(pickerAnim, {
       toValue: 0,
@@ -573,68 +720,144 @@ const Homepage = () => {
 
   const handleSelectReaction = (type: ReactionType) => {
     if (reactionPicker) {
-      handleSetReaction(reactionPicker.post, type);
+      const t = reactionPicker.target;
+      if (t.kind === "post") {
+        handleSetReaction(t.post, type);
+      } else {
+        handleSetCommentReaction(t.path, t.likes, type);
+      }
     }
     closeReactionPicker();
   };
 
+  const renderPickerBar = () => {
+    if (!reactionPicker) return null;
+    return (
+      <Animated.View
+        style={{
+          position: "absolute",
+          left: Math.max(12, Math.min(reactionPicker.x - 150, SCREEN_WIDTH - 312)),
+          top: Math.min(Math.max(50, reactionPicker.y - 78), SCREEN_HEIGHT - 140),
+          backgroundColor: "#fff",
+          borderRadius: 32,
+          paddingVertical: 10,
+          paddingHorizontal: 8,
+          flexDirection: "row",
+          shadowColor: "#000",
+          shadowOpacity: 0.2,
+          shadowRadius: 14,
+          shadowOffset: { width: 0, height: 6 },
+          elevation: 12,
+          transform: [{ scale: pickerAnim }],
+          opacity: pickerAnim,
+        }}
+      >
+        {REACTIONS.map((r, i) => (
+          <Animated.View key={r.id} style={{ marginHorizontal: 3, transform: [{ scale: iconAnims[i] }] }}>
+            <TouchableOpacity
+              activeOpacity={0.6}
+              onPress={() => handleSelectReaction(r.id)}
+              style={{ width: 42, height: 42, alignItems: "center", justifyContent: "center" }}
+            >
+              <Text style={{ fontSize: 28 }}>{r.emoji}</Text>
+            </TouchableOpacity>
+          </Animated.View>
+        ))}
+      </Animated.View>
+    );
+  };
+
   // ===== COMMENTS =====
 
-  const openCommentModal = (post: FeedPost) => {
-    setActivePost(post);
-    const commentList: CommentItem[] = Object.keys(post.comments || {}).map((key) => ({
-      id: key,
-      ...(post.comments![key] as any),
-    }));
-    commentList.sort((a, b) => a.createdAt - b.createdAt);
-    setCurrentPostComments(commentList);
+  const resetCommentComposer = () => {
     setCommentInput("");
+    setCommentImage(null);
+    setReplyingTo(null);
+  };
+
+  const openCommentModal = (post: FeedPost) => {
+    setActivePostKey({ authorUid: post.authorUid, id: post.id });
+    setExpandedComments({});
+    setCommentImagePreview(null);
+    resetCommentComposer();
     setCommentModalVisible(true);
   };
 
-  const handleAddComment = async () => {
-    if (!currentUser || !activePost || !commentInput.trim()) return;
+  const closeCommentModal = () => {
+    if (sendingComment) return;
+    setCommentModalVisible(false);
+    setReactionPicker(null);
+    setCommentImagePreview(null);
+    resetCommentComposer();
+  };
+
+  const handlePickCommentImage = async () => {
+    const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
+    if (!permission.granted) {
+      Alert.alert("Permission needed", "Payagan muna ang access sa photos.");
+      return;
+    }
+
+    const result = await ImagePicker.launchImageLibraryAsync({
+      mediaTypes: ["images"],
+      allowsEditing: false,
+      quality: 0.4, // mas maliit para hindi bumigat ang database
+      base64: true,
+    });
+
+    if (!result.canceled && result.assets && result.assets.length > 0) {
+      const asset = result.assets[0];
+      if (asset.base64) {
+        const mime = asset.mimeType || "image/jpeg";
+        setCommentImage(`data:${mime};base64,${asset.base64}`);
+      } else if (asset.uri) {
+        setCommentImage(asset.uri);
+      }
+    }
+  };
+
+  const startReply = (commentId: string, displayName: string, replyToName?: string) => {
+    setReplyingTo({ commentId, displayName, replyToName });
+    setExpandedComments((prev) => ({ ...prev, [commentId]: true }));
+    setTimeout(() => commentInputRef.current?.focus(), 100);
+  };
+
+  // Nagse-save ng comment O reply (kung may replyingTo) sa database
+  const handleSendComment = async () => {
+    if (!currentUser || !activePost || sendingComment) return;
+
+    const text = commentInput.trim();
+    if (!text && !commentImage) return;
 
     try {
-      const commentsRef = ref(database, `users/${activePost.authorUid}/posts/${activePost.id}/comments`);
-      const newCommentRef = push(commentsRef);
+      setSendingComment(true);
 
-      const commentWithId: CommentItem = {
-        id: newCommentRef.key as string,
+      const base = `users/${activePost.authorUid}/posts/${activePost.id}/comments`;
+
+      // Bawal ang undefined sa Firebase RTDB, kaya conditional ang optional fields
+      const payload: any = {
         userId: currentUser.uid,
         userName: myDisplayName,
-        text: commentInput.trim(),
+        text,
         createdAt: Date.now(),
       };
+      if (commentImage) payload.image = commentImage;
 
-      await set(newCommentRef, {
-        userId: commentWithId.userId,
-        userName: commentWithId.userName,
-        text: commentWithId.text,
-        createdAt: commentWithId.createdAt,
-      });
+      if (replyingTo) {
+        if (replyingTo.replyToName) payload.replyToName = replyingTo.replyToName;
+        const repliesRef = ref(database, `${base}/${replyingTo.commentId}/replies`);
+        await set(push(repliesRef), payload);
+        setExpandedComments((prev) => ({ ...prev, [replyingTo.commentId]: true }));
+      } else {
+        await set(push(ref(database, base)), payload);
+      }
 
-      setCurrentPostComments((prev) => [...prev, commentWithId]);
-
-      setPosts((prev) =>
-        prev.map((p) => {
-          if (p.id === activePost.id && p.authorUid === activePost.authorUid) {
-            return {
-              ...p,
-              comments: {
-                ...(p.comments || {}),
-                [commentWithId.id]: commentWithId,
-              },
-            };
-          }
-          return p;
-        })
-      );
-
-      setCommentInput("");
+      resetCommentComposer();
     } catch (error) {
       console.error("Failed to add comment:", error);
       Alert.alert("Error", "Hindi nai-save ang comment.");
+    } finally {
+      setSendingComment(false);
     }
   };
 
@@ -741,6 +964,10 @@ const Homepage = () => {
     );
   }
 
+  const commentsBasePath = activePost
+    ? `users/${activePost.authorUid}/posts/${activePost.id}/comments`
+    : "";
+
   return (
     <View className="flex-1 bg-neutral-100">
       <ScrollView
@@ -787,7 +1014,7 @@ const Homepage = () => {
               const likesCount = likesEntries.length;
               const myEntry = currentUser ? (item.likes as any)?.[currentUser.uid] : undefined;
               const myReactionInfo = getReactionInfo(getReactionType(myEntry));
-              const commentsCount = Object.keys(item.comments || {}).length;
+              const commentsCount = countAllComments(item.comments);
 
               const seenTypes = new Set<ReactionType>();
               const uniqueReactions: typeof REACTIONS = [];
@@ -1030,76 +1257,7 @@ const Homepage = () => {
 
                 {/* @Mention dropdown */}
                 {mentionQuery !== null && filteredMentions.length > 0 && (
-                  <View
-                    style={{
-                      backgroundColor: "#fff",
-                      borderWidth: 1,
-                      borderColor: "#e5e7eb",
-                      borderRadius: 16,
-                      marginTop: 4,
-                      marginBottom: 12,
-                      shadowColor: "#000",
-                      shadowOpacity: 0.08,
-                      shadowRadius: 8,
-                      shadowOffset: { width: 0, height: 4 },
-                      elevation: 4,
-                      overflow: "hidden",
-                    }}
-                  >
-                    {filteredMentions.slice(0, 5).map((friend, idx) => (
-                      <TouchableOpacity
-                        key={friend.uid}
-                        onPress={() => handleSelectMention(friend)}
-                        activeOpacity={0.7}
-                        style={{
-                          flexDirection: "row",
-                          alignItems: "center",
-                          paddingHorizontal: 14,
-                          paddingVertical: 10,
-                          borderTopWidth: idx === 0 ? 0 : 1,
-                          borderTopColor: "#f3f4f6",
-                        }}
-                      >
-                        <View
-                          style={{
-                            width: 36,
-                            height: 36,
-                            borderRadius: 18,
-                            backgroundColor: "#f3f4f6",
-                            overflow: "hidden",
-                            alignItems: "center",
-                            justifyContent: "center",
-                          }}
-                        >
-                          {friend.profileImage ? (
-                            <Image
-                              source={{ uri: friend.profileImage }}
-                              style={{ width: "100%", height: "100%" }}
-                              resizeMode="cover"
-                            />
-                          ) : (
-                            <Ionicons name="person" size={18} color="#9ca3af" />
-                          )}
-                        </View>
-                        <View style={{ marginLeft: 10, flex: 1 }}>
-                          <Text style={{ fontWeight: "700", fontSize: 14, color: "#111827" }}>
-                            {friend.name}
-                          </Text>
-                          <Text style={{ fontSize: 11, color: "#9ca3af" }}>Tap to mention</Text>
-                        </View>
-                        <View
-                          style={{
-                            backgroundColor: "#fef2f2",
-                            borderRadius: 8,
-                            paddingHorizontal: 8,
-                            paddingVertical: 3,
-                          }}
-                        >
-                          <Text style={{ fontSize: 11, color: "#dc2626", fontWeight: "600" }}>@</Text>
-                        </View>
-                      </TouchableOpacity>
-                    ))}
-                  </View>
+                  <MentionDropdown friends={filteredMentions} onSelect={handleSelectMention} />
                 )}
               </View>
 
@@ -1134,81 +1292,247 @@ const Homepage = () => {
         </View>
       </Modal>
 
-      {/* REACTION PICKER MODAL */}
-      <Modal visible={!!reactionPicker} transparent animationType="none" onRequestClose={closeReactionPicker}>
+      {/* REACTION PICKER MODAL (para sa POST) */}
+      <Modal
+        visible={reactionPicker?.target.kind === "post"}
+        transparent
+        animationType="none"
+        onRequestClose={closeReactionPicker}
+      >
         <Pressable style={{ flex: 1 }} onPress={closeReactionPicker}>
-          {reactionPicker && (
-            <Animated.View
-              style={{
-                position: "absolute",
-                left: Math.max(12, Math.min(reactionPicker.x - 150, SCREEN_WIDTH - 312)),
-                top: Math.min(Math.max(50, reactionPicker.y - 78), SCREEN_HEIGHT - 140),
-                backgroundColor: "#fff",
-                borderRadius: 32,
-                paddingVertical: 10,
-                paddingHorizontal: 8,
-                flexDirection: "row",
-                shadowColor: "#000",
-                shadowOpacity: 0.2,
-                shadowRadius: 14,
-                shadowOffset: { width: 0, height: 6 },
-                elevation: 12,
-                transform: [{ scale: pickerAnim }],
-                opacity: pickerAnim,
-              }}
-            >
-              {REACTIONS.map((r, i) => (
-                <Animated.View key={r.id} style={{ marginHorizontal: 3, transform: [{ scale: iconAnims[i] }] }}>
-                  <TouchableOpacity
-                    activeOpacity={0.6}
-                    onPress={() => handleSelectReaction(r.id)}
-                    style={{ width: 42, height: 42, alignItems: "center", justifyContent: "center" }}
-                  >
-                    <Text style={{ fontSize: 28 }}>{r.emoji}</Text>
-                  </TouchableOpacity>
-                </Animated.View>
-              ))}
-            </Animated.View>
-          )}
+          {reactionPicker?.target.kind === "post" && renderPickerBar()}
         </Pressable>
       </Modal>
 
-      {/* COMMENT MODAL */}
-      <Modal visible={commentModalVisible} animationType="slide" transparent onRequestClose={() => setCommentModalVisible(false)}>
-        <View className="flex-1 bg-black/50 justify-end">
-          <View className="bg-white rounded-t-3xl p-5" style={{ height: "60%" }}>
-            <View className="flex-row items-center justify-between mb-4 pb-2 border-b border-gray-100">
-              <Text className="text-lg font-bold text-gray-900">Comments</Text>
-              <TouchableOpacity onPress={() => setCommentModalVisible(false)}>
-                <Ionicons name="close" size={22} color="#374151" />
-              </TouchableOpacity>
-            </View>
+      {/* COMMENT MODAL — reactions, replies, at picture */}
+      <Modal visible={commentModalVisible} animationType="slide" transparent onRequestClose={closeCommentModal}>
+        <View style={{ flex: 1 }}>
+          <KeyboardAvoidingView
+            style={{ flex: 1 }}
+            behavior={Platform.OS === "ios" ? "padding" : undefined}
+          >
+            <View className="flex-1 bg-black/50 justify-end">
+              <View className="bg-white rounded-t-3xl p-5" style={{ height: "78%" }}>
+                <View className="flex-row items-center justify-between mb-3 pb-2 border-b border-gray-100">
+                  <Text className="text-lg font-bold text-gray-900">
+                    Comments{activePost ? ` (${countAllComments(activePost.comments)})` : ""}
+                  </Text>
+                  <TouchableOpacity onPress={closeCommentModal}>
+                    <Ionicons name="close" size={22} color="#374151" />
+                  </TouchableOpacity>
+                </View>
 
-            <ScrollView className="flex-1 mb-3" contentContainerStyle={{ gap: 10 }}>
-              {currentPostComments.length === 0 ? (
-                <Text className="text-center text-gray-400 mt-10">Wala pang comments. Maging una sa pag-comment!</Text>
-              ) : (
-                currentPostComments.map((c) => (
-                  <View key={c.id} className="bg-gray-50 p-3 rounded-xl border border-gray-100">
-                    <Text className="font-semibold text-xs text-red-600 mb-0.5">{c.userName}</Text>
-                    <Text className="text-sm text-gray-800">{c.text}</Text>
+                <ScrollView
+                  className="flex-1 mb-2"
+                  showsVerticalScrollIndicator={false}
+                  keyboardShouldPersistTaps="handled"
+                >
+                  {commentList.length === 0 ? (
+                    <Text className="text-center text-gray-400 mt-10">
+                      Wala pang comments. Maging una sa pag-comment!
+                    </Text>
+                  ) : (
+                    commentList.map((c) => {
+                      const replies: ReplyItem[] = Object.keys(c.replies || {})
+                        .map((key) => ({ ...(c.replies![key] as any), id: key }))
+                        .sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
+                      const expanded = !!expandedComments[c.id];
+                      const commentPath = `${commentsBasePath}/${c.id}`;
+
+                      return (
+                        <View key={c.id}>
+                          <CommentBubble
+                            item={c}
+                            avatar={usersMap[c.userId]?.profileImage}
+                            myUid={currentUser?.uid}
+                            onToggleLike={() => handleToggleCommentLike(`${commentPath}/likes`, c.likes)}
+                            onOpenPicker={(x, y) =>
+                              openCommentReactionPicker(`${commentPath}/likes`, c.likes, x, y)
+                            }
+                            onReply={() => startReply(c.id, c.userName)}
+                            onImagePress={(uri) => setCommentImagePreview(uri)}
+                          />
+
+                          {replies.length > 0 && !expanded && (
+                            <TouchableOpacity
+                              style={{ marginLeft: 42, marginBottom: 10, flexDirection: "row", alignItems: "center" }}
+                              onPress={() => setExpandedComments((prev) => ({ ...prev, [c.id]: true }))}
+                            >
+                              <Ionicons name="return-down-forward-outline" size={16} color="#6b7280" />
+                              <Text style={{ marginLeft: 4, fontSize: 13, fontWeight: "600", color: "#6b7280" }}>
+                                View {replies.length} {replies.length === 1 ? "reply" : "replies"}
+                              </Text>
+                            </TouchableOpacity>
+                          )}
+
+                          {expanded &&
+                            replies.map((r) => (
+                              <CommentBubble
+                                key={r.id}
+                                isReply
+                                item={r}
+                                avatar={usersMap[r.userId]?.profileImage}
+                                myUid={currentUser?.uid}
+                                onToggleLike={() =>
+                                  handleToggleCommentLike(`${commentPath}/replies/${r.id}/likes`, r.likes)
+                                }
+                                onOpenPicker={(x, y) =>
+                                  openCommentReactionPicker(`${commentPath}/replies/${r.id}/likes`, r.likes, x, y)
+                                }
+                                onReply={() => startReply(c.id, r.userName, r.userName)}
+                                onImagePress={(uri) => setCommentImagePreview(uri)}
+                              />
+                            ))}
+
+                          {expanded && replies.length > 0 && (
+                            <TouchableOpacity
+                              style={{ marginLeft: 42, marginBottom: 10 }}
+                              onPress={() => setExpandedComments((prev) => ({ ...prev, [c.id]: false }))}
+                            >
+                              <Text style={{ fontSize: 13, fontWeight: "600", color: "#9ca3af" }}>Hide replies</Text>
+                            </TouchableOpacity>
+                          )}
+                        </View>
+                      );
+                    })
+                  )}
+                </ScrollView>
+
+                {/* Replying-to bar */}
+                {replyingTo && (
+                  <View
+                    style={{
+                      flexDirection: "row",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      backgroundColor: "#f9fafb",
+                      borderRadius: 12,
+                      paddingHorizontal: 12,
+                      paddingVertical: 8,
+                      marginBottom: 6,
+                    }}
+                  >
+                    <Text style={{ fontSize: 12, color: "#6b7280", flex: 1 }} numberOfLines={1}>
+                      Replying to{" "}
+                      <Text style={{ fontWeight: "700", color: "#111827" }}>{replyingTo.displayName}</Text>
+                    </Text>
+                    <TouchableOpacity onPress={() => setReplyingTo(null)}>
+                      <Ionicons name="close-circle" size={18} color="#9ca3af" />
+                    </TouchableOpacity>
                   </View>
-                ))
-              )}
-            </ScrollView>
+                )}
 
-            <View className="flex-row items-center pt-2 border-t border-gray-100">
-              <TextInput
-                value={commentInput}
-                onChangeText={setCommentInput}
-                placeholder="Mag-comment..."
-                className="flex-1 bg-gray-100 rounded-full px-4 py-3 text-sm text-gray-900 mr-2"
+                {/* Picture preview bago i-send */}
+                {!!commentImage && (
+                  <View style={{ marginBottom: 6, alignSelf: "flex-start" }}>
+                    <Image
+                      source={{ uri: commentImage }}
+                      style={{ width: 90, height: 90, borderRadius: 12 }}
+                      resizeMode="cover"
+                    />
+                    <TouchableOpacity
+                      onPress={() => setCommentImage(null)}
+                      style={{
+                        position: "absolute",
+                        top: 4,
+                        right: 4,
+                        width: 22,
+                        height: 22,
+                        borderRadius: 11,
+                        backgroundColor: "rgba(0,0,0,0.6)",
+                        alignItems: "center",
+                        justifyContent: "center",
+                      }}
+                    >
+                      <Ionicons name="close" size={14} color="#fff" />
+                    </TouchableOpacity>
+                  </View>
+                )}
+
+                <View className="flex-row items-center pt-2 border-t border-gray-100">
+                  <TouchableOpacity
+                    onPress={handlePickCommentImage}
+                    activeOpacity={0.7}
+                    className="w-10 h-10 rounded-full bg-gray-100 items-center justify-center mr-2"
+                  >
+                    <Ionicons name="image-outline" size={20} color="#dc2626" />
+                  </TouchableOpacity>
+                  <TextInput
+                    ref={commentInputRef}
+                    value={commentInput}
+                    onChangeText={setCommentInput}
+                    placeholder={replyingTo ? `Mag-reply kay ${replyingTo.displayName}...` : "Mag-comment..."}
+                    placeholderTextColor="#9ca3af"
+                    multiline
+                    className="flex-1 bg-gray-100 rounded-full px-4 py-3 text-sm text-gray-900 mr-2"
+                    style={{ maxHeight: 90 }}
+                  />
+                  <TouchableOpacity
+                    className="bg-red-600 w-11 h-11 rounded-full items-center justify-center"
+                    style={{ opacity: !commentInput.trim() && !commentImage ? 0.5 : 1 }}
+                    onPress={handleSendComment}
+                    disabled={sendingComment || (!commentInput.trim() && !commentImage)}
+                  >
+                    {sendingComment ? (
+                      <ActivityIndicator color="#fff" size="small" />
+                    ) : (
+                      <Ionicons name="send" size={18} color="#fff" />
+                    )}
+                  </TouchableOpacity>
+                </View>
+              </View>
+            </View>
+          </KeyboardAvoidingView>
+
+          {/* Reaction picker para sa COMMENT/REPLY — overlay (hindi nested Modal) */}
+          {reactionPicker?.target.kind === "comment" && (
+            <Pressable
+              style={{ position: "absolute", top: 0, left: 0, right: 0, bottom: 0, zIndex: 40 }}
+              onPress={closeReactionPicker}
+            >
+              {renderPickerBar()}
+            </Pressable>
+          )}
+
+          {/* Full-screen preview ng picture sa comment — overlay */}
+          {!!commentImagePreview && (
+            <View
+              style={{
+                position: "absolute",
+                top: 0,
+                left: 0,
+                right: 0,
+                bottom: 0,
+                zIndex: 50,
+                backgroundColor: "#000",
+                justifyContent: "center",
+                alignItems: "center",
+              }}
+            >
+              <Image
+                source={{ uri: commentImagePreview }}
+                style={{ width: SCREEN_WIDTH, height: SCREEN_HEIGHT }}
+                resizeMode="contain"
               />
-              <TouchableOpacity className="bg-red-600 w-11 h-11 rounded-full items-center justify-center" onPress={handleAddComment}>
-                <Ionicons name="send" size={18} color="#fff" />
+              <TouchableOpacity
+                onPress={() => setCommentImagePreview(null)}
+                activeOpacity={0.8}
+                style={{
+                  position: "absolute",
+                  top: 45,
+                  right: 16,
+                  width: 42,
+                  height: 42,
+                  borderRadius: 21,
+                  backgroundColor: "rgba(0,0,0,0.6)",
+                  alignItems: "center",
+                  justifyContent: "center",
+                }}
+              >
+                <Ionicons name="close" size={25} color="#fff" />
               </TouchableOpacity>
             </View>
-          </View>
+          )}
         </View>
       </Modal>
 
@@ -1479,6 +1803,164 @@ const Homepage = () => {
   );
 };
 
+// ───────────────────────────────────────────────────────────────────────────
+// COMMENT / REPLY BUBBLE (Facebook-style: bubble, Like (hold = reactions), Reply)
+// ───────────────────────────────────────────────────────────────────────────
+const CommentBubble = ({
+  item,
+  avatar,
+  isReply,
+  myUid,
+  onToggleLike,
+  onOpenPicker,
+  onReply,
+  onImagePress,
+}: {
+  item: CommentItem | ReplyItem;
+  avatar?: string;
+  isReply?: boolean;
+  myUid?: string;
+  onToggleLike: () => void;
+  onOpenPicker: (x: number, y: number) => void;
+  onReply: () => void;
+  onImagePress: (uri: string) => void;
+}) => {
+  const likesObj: any = item.likes || {};
+  const entries = Object.values(likesObj);
+  const myEntry = myUid ? likesObj[myUid] : undefined;
+  const myInfo = getReactionInfo(getReactionType(myEntry));
+
+  const seen = new Set<ReactionType>();
+  const uniq: typeof REACTIONS = [];
+  entries.forEach((entry) => {
+    const t = getReactionType(entry);
+    if (t && !seen.has(t)) {
+      seen.add(t);
+      const info = getReactionInfo(t);
+      if (info) uniq.push(info);
+    }
+  });
+
+  const size = isReply ? 26 : 34;
+  const replyToName = (item as ReplyItem).replyToName;
+
+  return (
+    <View style={{ flexDirection: "row", marginBottom: 10, marginLeft: isReply ? 42 : 0 }}>
+      <View
+        style={{
+          width: size,
+          height: size,
+          borderRadius: size / 2,
+          backgroundColor: "#e5e7eb",
+          overflow: "hidden",
+          alignItems: "center",
+          justifyContent: "center",
+        }}
+      >
+        {avatar ? (
+          <Image source={{ uri: avatar }} style={{ width: "100%", height: "100%" }} resizeMode="cover" />
+        ) : (
+          <Ionicons name="person" size={size * 0.55} color="#9ca3af" />
+        )}
+      </View>
+
+      <View style={{ flex: 1, marginLeft: 8, alignItems: "flex-start" }}>
+        {/* Bubble */}
+        <View
+          style={{
+            backgroundColor: "#f3f4f6",
+            borderRadius: 16,
+            paddingHorizontal: 12,
+            paddingVertical: 8,
+            maxWidth: "100%",
+          }}
+        >
+          <Text style={{ fontSize: 12, fontWeight: "700", color: "#111827", marginBottom: 2 }}>
+            {item.userName}
+          </Text>
+
+          {(!!item.text || !!replyToName) && (
+            <Text style={{ fontSize: 14, color: "#1f2937", lineHeight: 19 }}>
+              {!!replyToName && (
+                <Text style={{ color: "#dc2626", fontWeight: "700" }}>@{replyToName} </Text>
+              )}
+              {item.text}
+            </Text>
+          )}
+
+          {!!item.image && (
+            <TouchableOpacity
+              activeOpacity={0.9}
+              onPress={() => onImagePress(item.image as string)}
+              style={{ marginTop: item.text ? 8 : 4 }}
+            >
+              <Image
+                source={{ uri: item.image }}
+                style={{ width: 200, height: 200, borderRadius: 12, backgroundColor: "#e5e7eb" }}
+                resizeMode="cover"
+              />
+            </TouchableOpacity>
+          )}
+        </View>
+
+        {/* Actions: time · Like · Reply · reactions summary */}
+        <View style={{ flexDirection: "row", alignItems: "center", marginTop: 4, marginLeft: 6 }}>
+          <Text style={{ fontSize: 12, color: "#9ca3af", marginRight: 14 }}>{timeAgo(item.createdAt)}</Text>
+
+          <TouchableOpacity
+            onPress={onToggleLike}
+            onLongPress={(e) => onOpenPicker(e.nativeEvent.pageX, e.nativeEvent.pageY)}
+            delayLongPress={280}
+            hitSlop={{ top: 8, bottom: 8, left: 6, right: 6 }}
+          >
+            <Text
+              style={{
+                fontSize: 12,
+                fontWeight: "700",
+                color: myInfo ? myInfo.color : "#6b7280",
+              }}
+            >
+              {myInfo ? myInfo.label : "Like"}
+            </Text>
+          </TouchableOpacity>
+
+          <TouchableOpacity
+            onPress={onReply}
+            style={{ marginLeft: 14 }}
+            hitSlop={{ top: 8, bottom: 8, left: 6, right: 6 }}
+          >
+            <Text style={{ fontSize: 12, fontWeight: "700", color: "#6b7280" }}>Reply</Text>
+          </TouchableOpacity>
+
+          {entries.length > 0 && (
+            <View
+              style={{
+                flexDirection: "row",
+                alignItems: "center",
+                marginLeft: 14,
+                backgroundColor: "#fff",
+                borderRadius: 12,
+                borderWidth: 1,
+                borderColor: "#f3f4f6",
+                paddingHorizontal: 6,
+                paddingVertical: 2,
+              }}
+            >
+              {uniq.slice(0, 3).map((r, idx) => (
+                <Text key={r.id} style={{ fontSize: 11, marginLeft: idx === 0 ? 0 : -3 }}>
+                  {r.emoji}
+                </Text>
+              ))}
+              <Text style={{ fontSize: 11, color: "#6b7280", marginLeft: 4, fontWeight: "600" }}>
+                {entries.length}
+              </Text>
+            </View>
+          )}
+        </View>
+      </View>
+    </View>
+  );
+};
 
 const MentionText = ({
   text,
@@ -1540,12 +2022,9 @@ const MentionComposer = ({
   onChangeText: (text: string) => void;
   placeholder: string;
 }) => {
-  const inputRef = useRef<React.ComponentRef<typeof TextInput>>(null);
-
   return (
     <View style={{ position: "relative", minHeight: 80 }}>
       <TextInput
-        ref={inputRef}
         value={value}
         onChangeText={onChangeText}
         placeholder={placeholder}
